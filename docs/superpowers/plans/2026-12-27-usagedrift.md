@@ -57,7 +57,7 @@ JSON of the report. Every key is always present:
   "work": {"since": "2026-12-14", "prompts_per_day_before": 31.0, "prompts_per_day_after": 58.0},
   "warnings": [
     {"kind": "unreadable", "count": 212, "total": 9412,
-     "details": [{"version": "2.1.350", "field": "usage.output_tokens", "count": 212}]},
+     "details": [{"version": "2.1.350", "field": "usage.output_tokens", "problem": "missing", "count": 212}]},
     {"kind": "shared_ids", "count": 3}
   ]
 }
@@ -69,6 +69,7 @@ JSON of the report. Every key is always present:
 - `same_setup.status`: `size`, `inseparable`, `unknown_effort`, `not_enough_data`; `size` is `null` for all but the first.
 - `unknown`: `effort` and `entry_point` if at least 25% of the calls `before` or `after` have no value, with these shares. Can be empty.
 - `changes[].kind`: `version` (`from`, `to`, `used_before`: a switch to a version used before), `plugin_added`, `plugin_removed` (`name`), `plugin_updated` (`name`, `from`, `to`), `share` (`aspect`, `name`, `before`, `after`). `aspect` and `unchanged` use `version`, `model`, `effort`, `plugins`, `entry_point`, `projects`.
+- `problem`: `missing`, `wrong_type`, `too_large`, `invalid_json` (only with the field `line`).
 - `jump`, `work`, `judged_from`, `judged_until` can be `null`. `warnings` can be empty.
 
 JSON of `versions`: `{"schema": 1, "period": {...}, "versions": [{"role", "version", "sessions", "calls", "cache_reads_per_call", "cache_writes_per_call", "output_per_call", "hour_share"}]}`, sorted by role, then by the first day each version was used. `hour_share` is `null` without cache writes.
@@ -702,6 +703,31 @@ Failing tests: one number under NOT ENOUGH DATA gives the neutral line; a number
 - [ ] **Step 7:** Update the README where it describes these lines, and the end-to-end tests. Run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`. Report the measured statistics.
 - [ ] **Step 8:** Commit in sensible steps.
 
+### Task 25: Name the reason of an unreadable entry
+
+**Parallel with:** none (after Task 23, same files)
+
+**Files:** `src/model.rs`, `src/logs/entry.rs`, `src/logs/mod.rs`, `src/store/mod.rs`, `src/store/query.rs`, `src/report/mod.rs`, `src/report/text.rs`, `src/report/json.rs`, `tests/cli.rs`
+
+**Interfaces:**
+
+```rust
+// model.rs
+pub enum Problem { Missing, WrongType, TooLarge, InvalidJson }
+pub struct Unreadable { pub day: Day, pub version: Option<String>, pub field: String, pub problem: Problem, pub count: u64 }
+// logs/entry.rs: BadResponse gets `pub problem: Problem`
+// report/mod.rs
+pub struct UnreadableDetail { pub version: Option<String>, pub field: String, pub problem: Problem, pub count: u64 }
+pub enum Warning { Unreadable { count: u64, total: u64, details: Vec<UnreadableDetail> }, SharedIds(u64) }
+```
+
+The table `unreadable` gets the column `problem TEXT NOT NULL` after `field`. Stored values and JSON values are the same: `missing`, `wrong_type`, `too_large`, `invalid_json`. `user_version` stays 1, because no version has been released and no store with the old table exists.
+
+- [ ] **Step 1:** Failing tests in `entry.rs`: a field that is not there and one that is `null` are `Missing`; a text instead of a number, a negative number, a fraction, a number instead of a text and a time that cannot be read are `WrongType`; 4,294,967,296 and 1e20 are `TooLarge`; a line that is not valid JSON is `InvalidJson` with the field `line`. If a parent such as `usage` is not there, its fields are `Missing`.
+- [ ] **Step 2:** Failing tests: the same field with two problems gives two entries in the scan, the store and the report; a store read back has the same problems; an unknown value in the store is an error, not a guess.
+- [ ] **Step 3:** Texts: `field "usage.output_tokens" missing`, `field "usage.output_tokens" wrong type`, `field "usage.output_tokens" too large`, `line is not valid JSON`. JSON: every entry of `details` has `problem`.
+- [ ] **Step 4:** Implement, run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, commit `Name the reason of an unreadable entry`.
+
 ## Order
 
 | Round | Tasks |
@@ -714,5 +740,6 @@ Failing tests: one number under NOT ENOUGH DATA gives the neutral line; a number
 | 6 | 17 |
 | 7 | 19, 20, 21 |
 | 8 | 23 |
+| 9 | 25 |
 
-A task may start as soon as everything it uses is merged. After Task 21 comes the final review of the whole branch by three reviewers at the same time (simplicity, bugs, conventions). Task 22 fixed its findings and has no section here. Task 23 follows from four findings that changed the design. Where an earlier task says something else, Task 23 applies. The local check on real logs comes last.
+A task may start as soon as everything it uses is merged. After Task 21 comes the final review of the whole branch by three reviewers at the same time (simplicity, bugs, conventions). Task 22 fixed its findings and has no section here. Task 23 follows from four findings that changed the design. Its Step 6 was built on its own as Task 24. Task 25 follows from a finding in the review of Task 22. Where an earlier task says something else, these tasks apply. The local check on real logs comes last.

@@ -245,7 +245,7 @@ warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
          Include: version 2.1.350, field "usage.output_tokens" missing
 ```
 
-With several versions, the first line ends with `from versions 2.1.349 and 2.1.350.`, and one `Include:` line follows per version and field. A response whose version is unknown is listed as `unknown version`, and a line that is not valid JSON as `line is not valid JSON` instead of a field.
+With several versions, the first line ends with `from versions 2.1.349 and 2.1.350.`, and one `Include:` line follows per version, field and reason. A response whose version is unknown is listed as `unknown version`, and a line that is not valid JSON as `line is not valid JSON` instead of a field. After the field comes the reason: `missing` (not there or `null`), `too large` (a number above the limit for tokens) or `wrong type` (anything else that cannot be used).
 
 The warning names versions and fields, never content. If more than 5% of the responses in the period could not be read, nothing is confirmed or ruled out.
 
@@ -293,7 +293,7 @@ Location: `~/Library/Application Support/usagedrift/usage.db` on macOS, `$XDG_DA
 - For each conversation, the new totals replace the stored ones if they contain at least as many responses. Running twice changes nothing, and deleted logs do not remove history.
 - Copied sessions: in the logs checked, a copied response always keeps the session id of the original, so it is never credited to the copy. If one message id does appear under two session ids, it counts for the session that is already stored, otherwise for the one with the earlier first response, and the report warns. If a future log format gives copies a new session id, a session whose original log was deleted before the copy was read could be counted twice. The local check looks for this case. The store does not keep message ids.
 - Another table links hashed working folders to projects.
-- Other tables hold plugins per session and day, installed plugin versions per day, and unreadable entries per conversation, day and version.
+- Other tables hold plugins per session and day, installed plugin versions per day, and unreadable entries per conversation, day, version, field and reason.
 - The store contains no prompts, answers, file contents or full paths.
 - Each sync is one transaction. A second run at the same time waits up to 5 seconds, then reports an error.
 - The file carries a format number. A newer format than the program knows is an error with the advice to update. The file is never deleted or recreated on its own.
