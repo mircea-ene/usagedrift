@@ -41,10 +41,8 @@ pub fn report(r: &Report) -> String {
     if let Some(work) = r.work
         && !r.items.iter().any(is_confirmed_rise)
     {
-        let ruled_out = r.items.iter().any(|item| {
-            item.status == Status::NoLargeChange && item.number.metric != Metric::HourShare
-        });
-        out.work(work, ruled_out && !r.items.iter().any(is_rise));
+        let no_rise = !r.items.iter().any(is_rise);
+        out.work(work, no_rise && is_every_rise_ruled_out(&r.items));
     }
     out.text
 }
@@ -416,7 +414,7 @@ impl Out {
             return;
         }
         self.line(
-            "  If your limit still runs out faster, there are two explanations left:",
+            "  If your limit still runs out faster, there are three explanations left:",
             2,
         );
         let prompts = if before == "1" { "prompt" } else { "prompts" };
@@ -424,6 +422,10 @@ impl Out {
             &format!(
                 "    more work      {before} {prompts} per active day before {since}, {after} since"
             ),
+            19,
+        );
+        self.line(
+            "    other projects work may have moved to projects that use more per call",
             19,
         );
         self.line(
@@ -550,6 +552,16 @@ fn no_responses(period: Period, warnings: &[Warning]) -> String {
 
 fn full_date(day: Day) -> String {
     day.strftime("%-d %B %Y").to_string()
+}
+
+/// For every number with data, and at least one. The share of 1-hour cache
+/// writes does not count.
+fn is_every_rise_ruled_out(items: &[Item]) -> bool {
+    let mut with_data = items
+        .iter()
+        .filter(|item| item.active_days > 0 && item.number.metric != Metric::HourShare)
+        .peekable();
+    with_data.peek().is_some() && with_data.all(|item| item.status == Status::NoLargeChange)
 }
 
 fn is_confirmed_rise(item: &Item) -> bool {
@@ -958,8 +970,9 @@ usagedrift: 29 September to 27 December 2026
 
 NO RISE OF 2 TIMES OR MORE in any number from 8 October to 17 December
 
-  If your limit still runs out faster, there are two explanations left:
+  If your limit still runs out faster, there are three explanations left:
     more work      31 prompts per active day before 14 December, 58 since
+    other projects work may have moved to projects that use more per call
     not in these logs, such as another device or how the server counts
 "
         );
@@ -1369,22 +1382,27 @@ NO RISE OF 2 TIMES OR MORE from 8 October to 20 December
         report(&r)
     }
 
-    const EXPLANATIONS: &str = "two explanations left";
+    const EXPLANATIONS: &str = "three explanations left";
     const PROMPTS: &str =
         "\nPrompts per active day, main session: 31 before 14 December, 58 since\n";
 
     #[test]
-    fn the_explanations_need_no_rise_and_a_ruled_out_one() {
+    fn the_explanations_need_a_ruled_out_rise_in_every_number_with_data() {
         let both = work(Some(31.0), Some(58.0));
         let flat = || item(Role::Main, Metric::Output, Status::NoLargeChange);
         let drop = || Jump {
             size: 0.5,
             ..jump()
         };
+        let unclear = |metric| item(Role::Main, metric, Status::NotEnoughData);
+        let without_data = Item {
+            active_days: 0,
+            ..unclear(Metric::CacheReads)
+        };
         for items in [
             vec![flat()],
-            vec![flat(), with_jump(Status::Confirmed, drop())],
-            vec![flat(), with_jump(Status::NotConfirmed, drop())],
+            vec![flat(), without_data.clone()],
+            vec![flat(), unclear(Metric::HourShare)],
         ] {
             let text = with_work(items, both);
             assert!(text.contains(EXPLANATIONS), "{text}");
@@ -1394,7 +1412,12 @@ NO RISE OF 2 TIMES OR MORE from 8 October to 20 December
         let share = item(Role::Main, Metric::HourShare, Status::NoLargeChange);
         for items in [
             vec![share],
+            vec![without_data],
             all(Status::NotEnoughData),
+            vec![flat(), unclear(Metric::CacheReads)],
+            // The report does not say that a rise is ruled out for these.
+            vec![flat(), with_jump(Status::Confirmed, drop())],
+            vec![flat(), with_jump(Status::NotConfirmed, drop())],
             vec![flat(), with_jump(Status::NotConfirmed, jump())],
         ] {
             let text = with_work(items, both);
