@@ -361,20 +361,18 @@ fn totals(
     totals
 }
 
-/// Names and versions, sorted by name. The file belongs to Claude Code, so
-/// anything unexpected in it is skipped.
+/// Names and versions, each pair once, sorted. One plugin can be installed
+/// several times. The file belongs to Claude Code, so anything unexpected in it
+/// is skipped.
 fn installed_plugins(file: &Path) -> Option<Vec<(String, Option<String>)>> {
     let content: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
-    let mut installed: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut installed = BTreeSet::new();
     for (key, copies) in content["plugins"].as_object()? {
         // The key is `plugin@marketplace`.
         let name = key.split_once('@').map_or(key.as_str(), |(name, _)| name);
         for copy in copies.as_array().into_iter().flatten() {
             let version = copy["version"].as_str().map(String::from);
-            // One plugin can be installed several times. The largest text does
-            // not depend on the order in the file.
-            let known = installed.entry(name.into()).or_default();
-            *known = version.max(known.take());
+            installed.insert((name.to_string(), version));
         }
     }
     Some(installed.into_iter().collect())
@@ -1002,7 +1000,14 @@ mod tests {
             ("b".into(), None),
         ];
         assert_eq!(installed(Some(two)), expected);
-        let twice = r#"{"plugins": {"a@m": [{}, {"version": "1.0"}], "a@n": [{}]}}"#;
-        assert_eq!(installed(Some(twice)), expected[..1]);
+        // Each different version counts, and equal entries count once.
+        let twice = r#"{"plugins": {"a@m": [{"version": "1.1"}, {"version": "1.0"}],
+            "a@n": [{"version": "1.0"}, {}]}}"#;
+        let expected = [
+            ("a".to_string(), None),
+            ("a".into(), Some("1.0".into())),
+            ("a".into(), Some("1.1".into())),
+        ];
+        assert_eq!(installed(Some(twice)), expected);
     }
 }

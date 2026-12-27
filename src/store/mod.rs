@@ -40,8 +40,8 @@ CREATE TABLE unreadable(conversation INTEGER NOT NULL REFERENCES conversation ON
   day TEXT NOT NULL, version TEXT, field TEXT NOT NULL, count INTEGER NOT NULL);
 CREATE TABLE plugin_seen(session TEXT NOT NULL, day TEXT NOT NULL, plugin TEXT NOT NULL,
   PRIMARY KEY(session, day, plugin));
-CREATE TABLE plugin_version(day TEXT NOT NULL, plugin TEXT NOT NULL, version TEXT,
-  PRIMARY KEY(day, plugin));
+CREATE TABLE plugin_version(day TEXT NOT NULL, plugin TEXT NOT NULL, version TEXT);
+CREATE INDEX plugin_version_day ON plugin_version(plugin, day);
 ";
 
 #[derive(Debug)]
@@ -64,7 +64,9 @@ impl Store {
         if !usable {
             return Err(Error::NotAStore(file.to_path_buf()));
         }
-        let (connection, found) = connect(file, wait).map_err(failed)?;
+        let Some((connection, found)) = connect(file, wait).map_err(failed)? else {
+            return Err(Error::NotAStore(file.to_path_buf()));
+        };
         if found > FORMAT {
             return Err(Error::NewerStore {
                 found,
@@ -122,16 +124,20 @@ fn is_empty_or_store(file: &Path) -> io::Result<bool> {
     Ok(header.is_empty() || is_store)
 }
 
-/// Opens the file, creates the tables if it has none, and returns its format.
-fn connect(file: &Path, wait: Duration) -> rusqlite::Result<(Connection, i64)> {
+/// Opens the file, creates the tables if it is empty, and returns its format.
+/// `None` if another program has written to the file since its header was read.
+fn connect(file: &Path, wait: Duration) -> rusqlite::Result<Option<(Connection, i64)>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut connection = Connection::open_with_flags(file, flags)?;
     connection.busy_timeout(wait)?;
     connection.pragma_update(None, "foreign_keys", true)?;
-    if format(&connection)? == 0 {
+    if marker(&connection)? != MARKER {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another run may have created the tables in the meantime.
-        if format(&transaction)? == 0 {
+        if marker(&transaction)? != MARKER {
+            if !is_empty(&transaction)? {
+                return Ok(None);
+            }
             transaction.execute_batch(SCHEMA)?;
             transaction.pragma_update(None, "application_id", MARKER)?;
             transaction.pragma_update(None, "user_version", FORMAT)?;
@@ -139,7 +145,19 @@ fn connect(file: &Path, wait: Duration) -> rusqlite::Result<(Connection, i64)> {
         transaction.commit()?;
     }
     let found = format(&connection)?;
-    Ok((connection, found))
+    Ok(Some((connection, found)))
+}
+
+fn marker(connection: &Connection) -> rusqlite::Result<i32> {
+    connection.pragma_query_value(None, "application_id", |row| row.get(0))
+}
+
+fn is_empty(connection: &Connection) -> rusqlite::Result<bool> {
+    let has_tables: bool =
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
+            row.get(0)
+        })?;
+    Ok(!has_tables && marker(connection)? == 0 && format(connection)? == 0)
 }
 
 fn format(connection: &Connection) -> rusqlite::Result<i64> {
@@ -166,10 +184,12 @@ fn save(connection: &mut Connection, scan: &Scan, today: Day) -> rusqlite::Resul
     for (id, conversation) in accepted {
         insert_totals(&transaction, id, conversation)?;
     }
-    let mut insert = transaction.prepare(
-        "INSERT INTO plugin_version(day, plugin, version) VALUES (?1, ?2, ?3)
-         ON CONFLICT DO UPDATE SET version = excluded.version",
+    transaction.execute(
+        "DELETE FROM plugin_version WHERE day = ?1",
+        [today.to_string()],
     )?;
+    let mut insert = transaction
+        .prepare("INSERT INTO plugin_version(day, plugin, version) VALUES (?1, ?2, ?3)")?;
     for (plugin, version) in &scan.installed {
         insert.execute(params![today.to_string(), plugin, version])?;
     }
@@ -657,6 +677,40 @@ mod tests {
     }
 
     #[test]
+    fn every_installed_version_is_kept_and_the_same_day_is_replaced() {
+        let (_dir, mut store) = temp_store();
+        let sync = |store: &mut Store, installed: &[(&str, Option<&str>)], today| {
+            let mut scan = scan(vec![]);
+            scan.installed = installed
+                .iter()
+                .map(|&(plugin, version)| (plugin.into(), version.map(String::from)))
+                .collect();
+            store.sync(&scan, today).unwrap();
+        };
+        let yesterday = date(2026, 12, 26);
+        sync(&mut store, &[("p", Some("1.0"))], yesterday);
+        sync(&mut store, &[("p", Some("1.0")), ("q", None)], TODAY);
+        sync(
+            &mut store,
+            &[("p", None), ("p", Some("1.1")), ("p", Some("1.2"))],
+            TODAY,
+        );
+        let text = |text: &str| Value::Text(text.into());
+        assert_eq!(
+            rows(
+                &store,
+                "SELECT day, plugin, version FROM plugin_version ORDER BY day, plugin, version"
+            ),
+            [
+                [text("2026-12-26"), text("p"), text("1.0")],
+                [text("2026-12-27"), text("p"), Value::Null],
+                [text("2026-12-27"), text("p"), text("1.1")],
+                [text("2026-12-27"), text("p"), text("1.2")],
+            ]
+        );
+    }
+
+    #[test]
     fn opening_again_keeps_the_content() {
         let (dir, mut store) = temp_store();
         let totals = [(key(dir.path()), counts(3))];
@@ -722,6 +776,26 @@ mod tests {
             assert_refused(dir.path());
             drop(other);
             assert_refused(dir.path());
+        }
+    }
+
+    /// Another program can write to an empty file after its header was read.
+    #[test]
+    fn file_that_got_content_before_the_store_was_created_is_refused() {
+        for content in [
+            "CREATE TABLE a(b)",
+            "PRAGMA application_id = 1",
+            "PRAGMA user_version = 1; CREATE TABLE a(b)",
+            "PRAGMA user_version = 9",
+        ] {
+            let dir = tempdir().unwrap();
+            let file = dir.path().join("usage.db");
+            let other = Connection::open(&file).unwrap();
+            other.execute_batch(content).unwrap();
+            drop(other);
+            let before = files(dir.path());
+            assert!(connect(&file, WAIT).unwrap().is_none(), "{content}");
+            assert!(files(dir.path()) == before, "{content}: a file changed");
         }
     }
 
