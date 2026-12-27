@@ -144,7 +144,7 @@ pub(super) fn splits(p: &Prepared, order: &[usize], min_weight: f64) -> Vec<Spli
     for (first_after, day) in by_position.iter().enumerate() {
         let Some(day) = day else { continue };
         if weight >= min_weight {
-            splits.extend(split(first_after, weight, after, p.tss, freedom));
+            splits.push(split(first_after, weight, after, p.tss, freedom));
         }
         for cell in &p.cells[day.cells.clone()] {
             let size = p.group_sizes[cell.group];
@@ -158,26 +158,24 @@ pub(super) fn splits(p: &Prepared, order: &[usize], min_weight: f64) -> Vec<Spli
     splits
 }
 
-/// `None` if there is neither a jump nor any noise.
-fn split(first_after: usize, weight: f64, after: f64, tss: f64, freedom: f64) -> Option<Split> {
+fn split(first_after: usize, weight: f64, after: f64, tss: f64, freedom: f64) -> Split {
     let size = after / weight;
     let mut rss = tss - size * size * weight;
     if rss <= 1e-12 * tss {
         rss = 0.0;
     }
-    if rss == 0.0 && size == 0.0 {
-        return None;
-    }
     let error = (rss / (freedom * weight)).sqrt();
-    Some(Split {
+    // Without a jump there is no strength, also if there is no noise either.
+    // With a jump it is infinite if the error is 0.
+    let strength = if size == 0.0 { 0.0 } else { size.abs() / error };
+    Split {
         first_after,
         weight,
         size,
         rss,
         error,
-        // Infinite if the error is 0.
-        strength: size.abs() / error,
-    })
+        strength,
+    }
 }
 
 /// What one group adds to the weight of a split.
@@ -408,14 +406,22 @@ mod tests {
     }
 
     #[test]
-    fn nothing_to_find_gives_no_splits() {
+    fn equal_values_give_splits_without_a_jump() {
         // 0.1 has no exact binary form, so a careless average leaves a rest.
         for y in [0.0, 0.1] {
             let equal: Vec<Cell> = (0..14).map(|i| cell(i / 2, i % 2, y)).collect();
-            assert_eq!(splits(&prepare(&equal), &same_order(7), 0.0), []);
+            let splits = splits(&prepare(&equal), &same_order(7), 0.0);
+            let days: Vec<usize> = splits.iter().map(|s| s.first_after).collect();
+            assert_eq!(days, [1, 2, 3, 4, 5, 6]);
+            for s in splits {
+                assert_eq!((s.size, s.rss, s.error, s.strength), (0.0, 0.0, 0.0, 0.0));
+            }
             assert_eq!(size_at(&equal, 3), Some(0.0));
         }
+    }
 
+    #[test]
+    fn too_few_days_give_no_splits() {
         let single = [cell(2, 0, 1.0)];
         assert_eq!(splits(&prepare(&single), &same_order(4), 0.0), []);
         assert_eq!(size_at(&single, 2), None);

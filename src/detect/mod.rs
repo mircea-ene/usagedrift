@@ -62,6 +62,7 @@ pub struct Candidate {
 pub struct Bounds {
     pub low: f64,
     pub high: f64,
+    pub first_day: usize,
     pub last_day: usize,
 }
 
@@ -101,7 +102,12 @@ pub fn analyze(input: &Input, settings: &Settings) -> Vec<Finding> {
         .collect();
     let best: Vec<Option<&Split>> = splits
         .iter()
-        .map(|s| s.iter().max_by(|a, b| a.strength.total_cmp(&b.strength)))
+        .map(|s| {
+            s.iter()
+                // A jump of 0 is none.
+                .filter(|s| s.strength > 0.0)
+                .max_by(|a, b| a.strength.total_cmp(&b.strength))
+        })
         .collect();
     let waves: Vec<Option<f64>> = all
         .iter()
@@ -189,16 +195,21 @@ fn beats_chance(strength: f64, chance: &[f64]) -> bool {
     20 * (1 + as_strong) <= 1 + chance.len()
 }
 
-/// The smallest value that at least 95% of the values do not exceed.
+/// The smallest value that at least 95% of the values do not exceed. `None` if
+/// there are too few values to leave 5% out.
 fn cutoff(mut values: Vec<f64>) -> Option<f64> {
+    if values.len() < 19 {
+        return None;
+    }
     values.sort_unstable_by(f64::total_cmp);
     let count = (values.len() * 95).div_ceil(100);
-    values.get(count.checked_sub(1)?).copied()
+    Some(values[count - 1])
 }
 
 /// `None` if nothing can be ruled out.
 fn bounds(p: &Prepared, order: &[usize], cutoff: f64) -> Option<Bounds> {
     let splits = central_splits(p, order);
+    let first_day = splits.first()?.first_after;
     let last_day = splits.last()?.first_after;
     // Infinite if many orders fit without any rest. Times an error of 0, that
     // is not a number.
@@ -210,6 +221,7 @@ fn bounds(p: &Prepared, order: &[usize], cutoff: f64) -> Option<Bounds> {
     Some(Bounds {
         low: low.fold(f64::INFINITY, f64::min),
         high: high.fold(f64::NEG_INFINITY, f64::max),
+        first_day,
         last_day,
     })
 }
@@ -261,6 +273,11 @@ mod tests {
     /// Small noise that switches its sign every day.
     fn alternating(day: usize) -> f64 {
         if day.is_multiple_of(2) { 0.05 } else { -0.05 }
+    }
+
+    /// Independent noise between 0 and 1 for each day.
+    fn noise(day: usize) -> f64 {
+        SplitMix64(1000 + day as u64).next() as f64 / u64::MAX as f64
     }
 
     /// Two groups that share one value per day, apart from their level.
@@ -433,7 +450,84 @@ mod tests {
         assert!(bounds.high > 0.0 && bounds.high < LN_2, "{bounds:?}");
         assert!(bounds.low < 0.0 && bounds.low > -LN_2, "{bounds:?}");
         // 128 / 9 = 14.2, and 9 days at the end of both groups weigh 15.5.
-        assert_eq!(bounds.last_day, 55);
+        assert_eq!((bounds.first_day, bounds.last_day), (9, 55));
+    }
+
+    #[test]
+    fn the_same_value_on_every_day_rules_out_any_change() {
+        // 64 / 9 = 7.1, and 9 days on one side weigh 7.7.
+        let steady = Finding {
+            active_days: 64,
+            candidate: None,
+            bounds: Some(Bounds {
+                low: 0.0,
+                high: 0.0,
+                first_day: 9,
+                last_day: 55,
+            }),
+        };
+        for y in [0.0, 0.1, 1.0] {
+            assert_eq!(analyze_one(64, one_group(&[y; 64])), steady, "{y}");
+        }
+        assert_eq!(analyze_one(64, two_groups(64, |_| 1.0)), steady);
+    }
+
+    #[test]
+    fn bounds_equal_a_calculation_by_hand() {
+        // Only day 10 of 30 has a 1, the others have 0. Splits with 4 to 26 days
+        // before them are central. A shuffle is strongest if it moves the 1 to
+        // the first or last 4 days, which happens in 8 of 30 orders, so this
+        // strength is the cutoff: the square root of 728 / 90. The bounds come
+        // from the splits on days 4 and 26, with a size of 1/26 and -1/26 and a
+        // squared error of 375 / 37856.
+        let mut values = [0.0; 30];
+        values[10] = 1.0;
+        let expected = 1.0 / 26.0 + (25.0_f64 / 312.0).sqrt();
+
+        let constant = one_group(&[1.0; 30]);
+        let input = Input {
+            days: 30,
+            series: vec![constant.clone(), one_group(&values), constant],
+        };
+        let bounds = analyze(&input, &Settings::default())[1].bounds.unwrap();
+        assert!((bounds.high - expected).abs() < 1e-9, "{bounds:?}");
+        assert!((bounds.low + expected).abs() < 1e-9, "{bounds:?}");
+        assert_eq!((bounds.first_day, bounds.last_day), (4, 26));
+    }
+
+    #[test]
+    fn all_series_move_with_the_same_days() {
+        let series = two_groups(64, noise);
+        let alone = analyze_one(64, series.clone());
+        let input = Input {
+            days: 64,
+            series: vec![series; 2],
+        };
+        assert_eq!(analyze(&input, &Settings::default()), [alone; 2]);
+    }
+
+    #[test]
+    fn chance_counts_every_series() {
+        let constant = one_group(&[1.0; 64]);
+        let input = Input {
+            days: 64,
+            series: vec![constant.clone(), two_groups(64, noise), constant],
+        };
+        let findings = analyze(&input, &Settings::default());
+        assert!(!findings[1].candidate.unwrap().beats_chance);
+    }
+
+    #[test]
+    fn waves_in_the_other_series_count() {
+        let waves = two_groups(64, |day| (day / 8 % 2) as f64 + alternating(day));
+        let mut input = one_jump(1);
+        let steady = |input: &Input| {
+            let jump = analyze(input, &Settings::default())[0].candidate.unwrap();
+            jump.steady
+        };
+        assert!(steady(&input));
+        input.series.extend([waves.clone(), waves.clone(), waves]);
+        assert!(!steady(&input));
     }
 
     #[test]
@@ -456,12 +550,10 @@ mod tests {
             days: 64,
             series: vec![Vec::new(), one_group(&[0.0; 64])],
         };
-        let nothing = |active_days| Finding {
-            active_days,
-            candidate: None,
-            bounds: None,
-        };
-        assert_eq!(analyze(&input, &settings), [nothing(0), nothing(64)]);
+        let findings = analyze(&input, &settings);
+        assert_eq!(findings[0].active_days, 0);
+        assert_eq!(findings[0].bounds, None);
+        assert!(findings.iter().all(|f| f.candidate.is_none()));
     }
 
     #[test]
@@ -474,12 +566,14 @@ mod tests {
         assert!(!finding.candidate.unwrap().beats_chance);
         assert_eq!(finding.bounds, None);
     }
+
     #[test]
     fn the_cutoff_is_not_exceeded_by_95_percent() {
         let up_to = |last: usize| (1..=last).rev().map(|v| v as f64).collect();
         assert_eq!(cutoff(up_to(1999)), Some(1900.0));
         assert_eq!(cutoff(up_to(20)), Some(19.0));
-        assert_eq!(cutoff(up_to(1)), Some(1.0));
+        assert_eq!(cutoff(up_to(19)), Some(19.0));
+        assert_eq!(cutoff(up_to(18)), None);
         assert_eq!(cutoff(Vec::new()), None);
     }
 

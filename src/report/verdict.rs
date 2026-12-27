@@ -115,6 +115,7 @@ mod tests {
         Bounds {
             low,
             high,
+            first_day: 9,
             last_day: 55,
         }
     }
