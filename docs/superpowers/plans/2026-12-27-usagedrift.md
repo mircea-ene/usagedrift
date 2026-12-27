@@ -284,8 +284,10 @@ In `Jump`, `same_setup` holds the size as a factor or difference, like `size`. `
   - an existing folder without any `.git` above gives the folder itself
   - missing folders `/x/repo/.claude/worktrees/a`, `/x/repo/.superpowers/worktrees/a/src`, `/x/repo/.worktrees/a` and `C:\x\repo\.claude\worktrees\a` give the name `repo`
   - if the worktree is gone but the repository exists, the result is the repository
+  - a deleted subfolder of an existing repository, also several levels deep, gives the repository
+  - a deleted folder without a repository above it keeps its path; reached through a symbolic link (macOS and Linux), it has the same path as before it was deleted
 - [ ] **Step 2:** Run `cargo test --lib project`. Expected: FAIL.
-- [ ] **Step 3:** Implement `resolve`: if the folder does not exist, cut the path before the worktree part, treating `/` and `\` as separators on every system. If the result exists, walk up to the nearest `.git`; otherwise keep the path. A `.git` file that cannot be read counts as a repository of its own.
+- [ ] **Step 3:** Implement `resolve`: if the folder does not exist, cut the path before the worktree part, treating `/` and `\` as separators on every system. Go up to the nearest parent that exists, make its spelling canonical, and walk up from there to the nearest `.git`. Without one, the result is the folder itself: the canonical parent joined with the missing rest. Paths that are not absolute on this system stay as they are. A `.git` file that cannot be read counts as a repository of its own.
 - [ ] **Step 4:** Run the tests. Expected: PASS.
 - [ ] **Step 5:** Commit `Map working folders to projects`.
 
@@ -517,6 +519,8 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
   - the line about the mix of projects appears if the averages and the size differ by more than 1.1 times, or 5 points for the share
   - `Inseparable` reads `The model or effort changed at the same time, so the two cannot be separated.`; `NotEnoughData` reads `Not enough data to compare the same model and effort.`
   - no changes read `Nothing else in the logs changed around that day.`
+  - an unconfirmed jump shows the same lines about the same model and what changed as a confirmed one; `This shows what changed at the same time, not what caused it.` appears once, after the last jump with figures
+  - unreadable entries of two versions, of an unknown version, and of a line that is not valid JSON, in the wording of the spec
   - with five unconfirmed jumps the three strongest are shown with figures, and the others follow in one line `Also not confirmed: …`
   - numbers with different `judged_until` days are grouped by day; a one-day range is shown as `since about 13 December`
   - days in another year than `until` include the year

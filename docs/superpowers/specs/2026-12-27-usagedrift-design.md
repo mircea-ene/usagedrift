@@ -151,15 +151,24 @@ NOT ENOUGH DATA
   Subagents: calls per prompt
 ```
 
-A jump that is not confirmed keeps its figures:
+A jump that is not confirmed keeps its figures and the list of what else changed:
 
 ```text
 NOT CONFIRMED  Cache writes per call, main session: 1.8 times higher
   since about 13 December (6 to 13 December)
   7,400 before, 13,700 after, over all projects
-  Why not confirmed: 14 active days, 60 needed. Only one project has data
-  before and after.
+  With the same model and effort: 1.7 times
+  Why not confirmed: 14 active days, 60 needed. Fewer than two projects show
+  it.
+
+  Changed around that day:
+    version   2.1.337 to 2.1.346
+  Did not change: model, effort, plugins, entry point, projects
+
+  This shows what changed at the same time, not what caused it.
 ```
+
+With several jumps, the last line appears once, after the last jump with figures.
 
 When nothing rose:
 
@@ -205,7 +214,7 @@ version  sessions  calls  cache reads  cache writes  output  1 h writes
 2.1.346         2    550         490k         13.7k    2.1k         69%
 ```
 
-A second table shows subagents. The averages are plain totals divided by calls, so they can be compared with figures people post in issues. A line below the tables says that they are not a test.
+A second table with the heading `Subagents, per call` shows subagents. The averages are plain totals divided by calls, so they can be compared with figures people post in issues. Below the tables stands the line `These are plain averages, not a test.`
 
 ### JSON
 
@@ -219,6 +228,8 @@ warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
          updated: https://github.com/mircea-ene/usagedrift/issues/new
          Include: version 2.1.350, field "usage.output_tokens" missing
 ```
+
+With several versions, the first line ends with `from versions 2.1.349 and 2.1.350.`, and one `Include:` line follows per version and field. A response whose version is unknown is listed as `unknown version`, and a line that is not valid JSON as `line is not valid JSON` instead of a field.
 
 The warning names versions and fields, never content. If more than 5% of the responses in the period could not be read, nothing is confirmed or ruled out.
 
@@ -252,7 +263,7 @@ One package with a library and a small binary. Each part can be tested alone:
 - From each response: message id, session id, agent id, time, version, model, effort, entry point, working folder, and the token counts with 5-minute and 1-hour cache writes separate.
 - A response with an agent id belongs to a subagent, any other to the main session.
 - A prompt in the main session is a user entry that is not a tool result, not marked as meta or as a summary, and either has no origin or comes from a human. Messages from other sessions also count, although they are marked as meta. Prompts are counted once per entry id. Each started subagent counts as one prompt. A prompt belongs to the first response that follows it in the same conversation, and takes its day, project, model and effort from there. A prompt without a response is left out.
-- The project is the repository of the working folder: the nearest parent with a `.git`. A linked worktree counts as its main repository. If the folder no longer exists, the path without its worktree part counts (`.claude/worktrees/<name>`, `.superpowers/worktrees/<name>`, `.worktrees/<name>`). The store keeps the last folder name, plus a hash of the full path to tell two folders with the same name apart.
+- The project is the repository of the working folder: the nearest parent with a `.git`. A linked worktree counts as its main repository. If the folder no longer exists, its worktree part is left out (`.claude/worktrees/<name>`, `.superpowers/worktrees/<name>`, `.worktrees/<name>`), and the repository around the nearest parent that still exists counts. Without such a repository, the remaining path counts. The store keeps the last folder name, plus a hash of the full path to tell two folders with the same name apart.
 - The first project found for a working folder is kept, so deleting or moving the folder later does not create a new project. Two separate clones of one repository count as two projects.
 - Plugins are taken from the names in skill listings, such as `plugin:skill`. Plugins without skills are missing there. The list of installed plugins with their versions is saved on every run, so plugin updates are known only from the first run on.
 - If the lines of one response differ in their token counts, the line with the largest output counts.
