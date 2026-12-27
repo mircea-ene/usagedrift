@@ -446,8 +446,8 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 - [ ] **Step 3:** Implement `analyze` after "Finding a jump" and "Ruling out a rise" in the spec:
   - minimum weight 2.5 for series with at least `FULL_DAYS` active days, otherwise 1
   - each shuffle draws one order of all days (Fisher-Yates with unbiased numbers from SplitMix64, started with `seed` plus the number of the shuffle) and applies it to every series
-  - two maxima per shuffle, one over the series with at least `FULL_DAYS` days and one over the others; `beats_chance` means `(1 + shuffles with a maximum >= strength) / (1 + shuffles) <= 0.05`
-  - bounds: only splits with a weight of at least `n/9`, the cutoff is the smallest own maximum that at least 95% of the shuffles do not exceed, `high = max(size + cutoff·error)`, `low = min(size − cutoff·error)`, `last_day` is the last `first_after` among these splits
+  - two maxima per shuffle, one over the series with at least `FULL_DAYS` days and one over the others; `beats_chance` means `(1 + shuffles with a maximum >= strength) / (1 + shuffles) <= 0.05`; ties count, so compare with a relative tolerance of 1e-9, because the same division of days in another order can differ in the last digits
+  - bounds: only splits with a weight of at least `n/9` (passed as `min_weight`), the cutoff is the smallest own maximum that at least 95% of the shuffles do not exceed, `high = max(size + cutoff·error)`, `low = min(size − cutoff·error)`, `last_day` is the last `first_after` among these splits
 - [ ] **Step 4:** Run the tests. Expected: PASS.
 - [ ] **Step 5:** Commit `Add the shuffle test`.
 
@@ -479,7 +479,7 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 
 **Parallel with:** 4, 5, 6, 8, 9
 
-**Files:** `src/context.rs`
+**Files:** `src/context.rs`, and `size_at` in `src/detect/fit.rs`
 
 **Interfaces:** Consumes `series::cells_by_setup`, `detect::size_at`. Before is every day before `first_after`, after is the rest. Only rows of the role of `number` count, except for plugins.
 
@@ -490,7 +490,7 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
   - an unknown effort is compared under the name `unknown`
   - a plugin seen on or after the first day of the range and never before is added; one seen before and never after the last day of the range is removed, only if a later session lists plugins; a version that differs from the previous entry and has its day in the range is updated
   - aspects without a change are in `unchanged`; plugins are in neither list if no session lists plugins on both sides
-  - with the same mix `same_setup` is `Size`; if the model changes completely on the day, `Inseparable`; without a change of model or effort and with too little data, `NotEnoughData`
+  - with the same mix `same_setup` is `Size`; if the model changes completely on the day, `Inseparable`; without a change of model or effort and with too little data, `NotEnoughData`. Too little data means a weight below 1, the minimum for a jump with few days: `size_at` returns `None` then
 - [ ] **Step 2:** Run `cargo test --lib context`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Order of `changes`: version, model, effort, plugins, entry point, projects; within one kind by name.
 - [ ] **Step 4:** Run the tests. Expected: PASS.
