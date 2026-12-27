@@ -107,6 +107,7 @@ pub enum Error {            // thiserror; messages in plain English
     Io { path: PathBuf, source: std::io::Error },
     NoLogFolder(PathBuf), NoHome,
     Store(rusqlite::Error), StoreBusy, NewerStore { found: i64, known: i64 },
+    NotAStore(PathBuf),     // "This file is not a usagedrift store. Choose another one with --store.", with the path
 }
 
 // model.rs
@@ -320,9 +321,9 @@ In `Jump`, `same_setup` holds the size as a factor or difference, like `size`. `
 
 **Parallel with:** 4, 8, 9, 12
 
-**Files:** `src/store/mod.rs`
+**Files:** `src/store/mod.rs`, and `Error::NotAStore` in `src/lib.rs`
 
-**Interfaces:** Consumes `Scan`, `project::resolve`. Produces `open`, `sessions`, `sync` and this schema with `PRAGMA user_version = 1`:
+**Interfaces:** Consumes `Scan`, `project::resolve`. Produces `open`, `sessions`, `sync` and this schema with `PRAGMA user_version = 1` and `PRAGMA application_id = 0x75736472` ("usdr"):
 
 ```sql
 CREATE TABLE project(id INTEGER PRIMARY KEY, path_hash BLOB NOT NULL UNIQUE, name TEXT NOT NULL);
@@ -350,6 +351,8 @@ CREATE TABLE plugin_version(day TEXT NOT NULL, plugin TEXT NOT NULL, version TEX
   - a folder keeps its first project after the folder is deleted
   - `plugin_seen` keeps earlier entries, and `plugin_version` of the same day is replaced
   - `user_version` 2 is `Error::NewerStore { found: 2, known: 1 }`, and the file is unchanged
+  - a SQLite file with another `application_id`, one with `application_id` 0 that contains tables, and a file that is no SQLite database are `Error::NotAStore` and stay byte-identical; an empty file becomes a store
+  - a sync that fails after it has written some conversations leaves every table as it was
   - while another connection holds a write transaction for longer than the waiting time, `sync` gives `Error::StoreBusy` and changes nothing (make the waiting time a private parameter, so that the test takes 100 ms)
   - on macOS and Linux a new file has the mode 0600 and a new folder 0700
   - no text column contains a `/` or `\` after a sync with absolute paths

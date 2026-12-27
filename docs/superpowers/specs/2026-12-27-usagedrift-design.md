@@ -283,6 +283,7 @@ Location: `~/Library/Application Support/usagedrift/usage.db` on macOS, `$XDG_DA
 - The store contains no prompts, answers, file contents or full paths.
 - Each sync is one transaction. A second run at the same time waits up to 5 seconds, then reports an error.
 - The file carries a format number. A newer format than the program knows is an error with the advice to update. The file is never deleted or recreated on its own.
+- The store carries a fixed marker (SQLite's `application_id`). If `--store` points to any other file with content, the program stops with "This file is not a usagedrift store. Choose another one with --store.", exit code 1, and leaves the file unchanged.
 
 ### Numbers
 
