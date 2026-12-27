@@ -96,6 +96,7 @@ Settings, all on a natural log scale:
 Limits of this evidence:
 
 - The simulated phases affect all numbers at once.
+- The shares of confirmed jumps in the table are for a jump in the middle of the history. A jump after 80% of 60 active days leaves 12 days to prove it, and only 65 to 78% are confirmed, because two projects often do not have enough days after it. Running the tool again some days later helps.
 - With 30 active days, an earlier version of the wave check still gave up to 25% false alarms, which is why 60 are required.
 - In histories with long phases, a real jump is rarely confirmed. The same happens when one number jumps twice within the period, because the second jump looks like a wave. `--since` and `--until` can separate the two.
 
@@ -351,7 +352,8 @@ A generator makes histories with known properties. CI checks these limits with 6
 |---|---|
 | False alarms without long phases | at most 6% |
 | False alarms with long phases | at most 15% |
-| 1.8 and 3 times jumps confirmed, no long phases | at least 75% |
+| 1.8 and 3 times jumps after 30 or 50% of the days confirmed, no long phases | at least 75% |
+| 1.8 and 3 times jumps after 80% of the days confirmed, no long phases | at least 60% |
 | True day inside the range, no long phases | at least 88% |
 | "No rise of 2 times" said although a rise of 2 times happened | at most 8% |
 

@@ -604,7 +604,7 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 **Interfaces:** Consumes `detect::analyze`, `verdict`.
 
 - [ ] **Step 1:** Write the generator `history(settings: &History, seed: u64) -> Input` with the settings from the table in the spec under "What a simulation showed", and a test that the measured spread of its parts matches the settings within 10%.
-- [ ] **Step 2:** Write the tests for the five limits in the spec under "Proof of the statistics": 300 histories per case, 60 active days, two and six projects, 200 shuffles each, status through `verdict`. Print the measured value of every case. False alarms count a history if any number is `Confirmed`.
+- [ ] **Step 2:** Write the tests for the limits in the spec under "Proof of the statistics": 300 histories per case, 60 active days, two and six projects, 200 shuffles each, status through `verdict`. Print the measured value of every case. False alarms count a history if any number is `Confirmed`.
 - [ ] **Step 3:** Run `cargo test --test statistics -- --nocapture`. Expected: all limits met, in less than 60 seconds. If a limit is missed, first look for an error in Tasks 7 to 9. If there is none, stop and report the values. Do not change a limit or the method.
 - [ ] **Step 4:** Commit `Prove error rates on made-up histories`.
 
