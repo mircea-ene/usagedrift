@@ -5,7 +5,7 @@ mod support;
 use std::f64::consts::LN_2;
 
 use rayon::prelude::*;
-use usagedrift::detect::{Cell, Finding, Input, Settings, analyze};
+use usagedrift::detect::{Cell, Finding, GROUP_DAYS, Input, Settings, analyze};
 use usagedrift::model::Number;
 use usagedrift::report::verdict::{Reason, Status, verdict};
 
@@ -44,6 +44,10 @@ const fn with(project_spread: f64, phases: Phases) -> History {
 /// What the report says about each number of one history.
 type Judged = Vec<(Status, Vec<Reason>, Finding)>;
 
+fn seed(case: usize, number: u64) -> u64 {
+    case as u64 * HISTORIES + number
+}
+
 /// Every case has its own histories, and every history its own shuffles.
 fn judge(case: usize, settings: &History) -> Vec<Judged> {
     judge_changed(case, settings, |_| ())
@@ -58,7 +62,7 @@ fn judge_changed(
     (0..HISTORIES)
         .into_par_iter()
         .map(|number| {
-            let seed = case as u64 * HISTORIES + number;
+            let seed = seed(case, number);
             let shuffles = Settings {
                 shuffles: SHUFFLES,
                 seed: seed * SHUFFLES as u64,
@@ -88,7 +92,11 @@ fn with_jumps(settings: &[History], sizes: &[f64]) -> Vec<History> {
     for settings in for_all_projects(settings) {
         for &size in sizes {
             for first_day in JUMP_DAYS {
-                let jump = Some(Jump { first_day, size });
+                let jump = Some(Jump {
+                    first_day,
+                    size,
+                    project: None,
+                });
                 all.push(History { jump, ..settings });
             }
         }
@@ -102,7 +110,12 @@ fn percent(part: usize, whole: usize) -> f64 {
 
 fn describe(settings: &History) -> String {
     let jump = settings.jump.map_or(String::new(), |jump| {
-        format!(", {:.1} times from day {}", jump.size.exp(), jump.first_day)
+        let project = jump.project.map_or("", |_| " in one project");
+        format!(
+            ", {:.1} times from day {}{project}",
+            jump.size.exp(),
+            jump.first_day
+        )
     });
     let moved = settings.move_day.map_or(String::new(), |day| {
         format!(", all work moves on day {day}")
@@ -186,6 +199,7 @@ fn a_jump_in_one_of_two_projects_is_never_confirmed() {
     let jump = Some(Jump {
         first_day: DAYS / 2,
         size: LN_3,
+        project: None,
     });
     let one_project = History {
         // The second one is added below.
@@ -234,6 +248,7 @@ fn a_doubling_is_rarely_ruled_out() {
         jump: Some(Jump {
             first_day,
             size: LN_2,
+            project: None,
         }),
         move_day: Some(first_day),
         ..settings
@@ -261,6 +276,77 @@ fn a_doubling_is_rarely_ruled_out() {
         );
         println!("{line}");
         if 100 * ruled_out.len() > 8 * judged.len() {
+            missed.push(line);
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn a_doubling_in_one_tested_project_is_rarely_ruled_out_for_every_project() {
+    let mut missed = Vec::new();
+    let mut cases = Vec::new();
+    for projects in [2, 3, 6] {
+        // The spread between projects does not matter here.
+        for settings in [&STEADY[1..], &LONG_PHASES[..]].concat() {
+            cases.extend(JUMP_DAYS.map(|first_day| History {
+                projects,
+                jump: Some(Jump {
+                    first_day,
+                    size: LN_2,
+                    project: Some(0),
+                }),
+                ..settings
+            }));
+        }
+    }
+    for (i, settings) in cases.iter().enumerate() {
+        let case = 500 + i;
+        let day = settings.jump.unwrap().first_day;
+        // The number that doubles and two that do not change. All ten would take
+        // three times as long.
+        let judged = judge_changed(case, settings, |input| {
+            input.series.truncate(3);
+            input.limits.truncate(3);
+        });
+
+        // The report claims something only about projects with enough days.
+        let is_tested = |number| {
+            let cells = &history(settings, seed(case, number)).series[0];
+            cells.iter().filter(|c| c.group == 0).count() >= GROUP_DAYS
+        };
+        let tested: Vec<&Finding> = (0..)
+            .zip(&judged)
+            .filter(|&(number, _)| is_tested(number))
+            .map(|(_, numbers)| &numbers[0].2)
+            .collect();
+        // Also counts histories in which the report shows a jump instead.
+        let wrong = tested
+            .iter()
+            .filter_map(|finding| finding.every_group)
+            .filter(|(first, last)| (first..=last).contains(&&day))
+            .count();
+
+        let steady = || judged.iter().flat_map(|numbers| &numbers[1..]);
+        let given = |every_project: bool| {
+            let at_level = steady().filter(|(status, _, finding)| {
+                *status == Status::NoLargeChange && finding.every_group.is_some() == every_project
+            });
+            percent(at_level.count(), steady().count())
+        };
+        let line = format!(
+            "doubling in one of the projects ruled out for every project {:5.1}% (at most 8%) of \
+             {} histories, without a change for every project {:5.1}%, only for all together \
+             {:5.1}%: {}",
+            percent(wrong, tested.len()),
+            tested.len(),
+            given(true),
+            given(false),
+            describe(settings)
+        );
+        println!("{line}");
+        // Without tested projects or statements, the limit would prove nothing.
+        if 100 * wrong > 8 * tested.len() || tested.is_empty() || given(true) == 0.0 {
             missed.push(line);
         }
     }
@@ -409,6 +495,7 @@ fn only_the_first_number_jumps_and_keeps_its_new_level() {
     let jump = Some(Jump {
         first_day: 18,
         size: LN_2,
+        project: None,
     });
     let before = history(&settings, 1);
     let after = history(&History { jump, ..settings }, 1);
@@ -417,6 +504,24 @@ fn only_the_first_number_jumps_and_keeps_its_new_level() {
     assert_eq!(after.series[1..], before.series[1..]);
     for (before, after) in before.series[0].iter().zip(&after.series[0]) {
         let expected = if before.day >= 18 { LN_2 } else { 0.0 };
+        assert!((after.y - before.y - expected).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_jump_can_belong_to_one_project() {
+    let settings = with(0.25, Phases::PerProject(0.4));
+    let jump = Some(Jump {
+        first_day: 18,
+        size: LN_2,
+        project: Some(1),
+    });
+    let before = history(&settings, 1);
+    let after = history(&History { jump, ..settings }, 1);
+    assert_eq!(after.series[1..], before.series[1..]);
+    for (before, after) in before.series[0].iter().zip(&after.series[0]) {
+        let jumped = before.day >= 18 && before.group == 1;
+        let expected = if jumped { LN_2 } else { 0.0 };
         assert!((after.y - before.y - expected).abs() < 1e-9);
     }
 }

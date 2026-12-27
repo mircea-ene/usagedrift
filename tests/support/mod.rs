@@ -40,6 +40,8 @@ pub enum Phases {
 pub struct Jump {
     pub first_day: usize,
     pub size: f64,
+    /// Only in this project, otherwise in all.
+    pub project: Option<usize>,
 }
 
 /// Every day is active. The same settings and seed always give the same history.
@@ -117,6 +119,7 @@ fn series(
         let day_level = settings.day_spread * random.normal();
         let jumped = jump.filter(|jump| day >= jump.first_day);
         for &project in projects {
+            let jumped = jumped.filter(|jump| jump.project.is_none_or(|p| p == project));
             let sessions = 1 + random.below(5);
             let noise = settings.session_spread * random.normal() / (sessions as f64).sqrt();
             cells.push(Cell {
