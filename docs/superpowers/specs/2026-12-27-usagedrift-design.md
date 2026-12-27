@@ -1,0 +1,390 @@
+# usagedrift: design of the first version
+
+Status: draft, waiting for approval.
+
+## Purpose
+
+People who use Claude Code every day see their usage jump and cannot tell whether a new version, a plugin, the model, the effort level or simply different work is behind it. usagedrift reads the session logs on their machine, finds the day a number changed and lists what else changed around that day.
+
+A confident wrong answer is worse than none. The tool therefore says "confirmed" only under strict conditions and otherwise shows the figures with the reason why they are not confirmed.
+
+### Goals
+
+- Find the clearest jump in each of five numbers, for the main session and for subagents.
+- List the versions, models, effort levels, plugins, entry points and projects that changed around that day.
+- Say "not confirmed" or "no rise of 2 times or more" when that is the honest answer.
+- Keep history after Claude Code has deleted its logs.
+
+### Not in the first version
+
+- Proof of a cause. The tool shows what changed at the same time, nothing more.
+- Prices, plan limits, or how the server counts usage.
+- Agents other than Claude Code, OpenTelemetry, several machines in one report.
+- An estimate of what token-saving tools could save.
+
+## Decisions
+
+Decided by the user:
+
+| Topic | Decision |
+|---|---|
+| Language | Rust |
+| Systems | macOS, Linux and Windows, all tested in CI |
+| Search | All days, from the numbers alone. What else changed is looked up afterwards |
+| Method | Shuffle test |
+| Confirmed | Strict: two projects, 60 active days, and a history that does not already move in waves |
+| False alarms | At most 1 in 20 reports, over all numbers and days together, if the work has no long phases. With long phases the simulation showed up to 8% |
+| Thin data | Show the figures, marked "not confirmed" |
+| No change | Say it only if a rise of 2 times or more is ruled out |
+| Several jumps | The clearest one per number. `--since` and `--until` help to look for others |
+| Day | Best day plus a range |
+| Period | Last 90 days by default |
+| Numbers | Cache writes, cache reads and output per call, calls per prompt, share of cache writes that last 1 hour |
+| Model mix | Report the jump, then say how much is left with the same model and effort |
+| Projects | Store and show the folder name |
+| Collecting | Every run saves new numbers first. The README describes an optional hook |
+| Store | SQLite, with totals per session and day |
+| Unreadable entries | Skip, count, warn, and ask the user to open an issue |
+| Commands | Report, `sync`, `versions` and `--json` |
+| Installation | GitHub Releases, Homebrew, crates.io and npm |
+| Proof | Made-up histories in CI, plus a local check on real logs that prints only counts |
+
+## Approaches considered
+
+| Approach | Trade-off |
+|---|---|
+| **Shuffle test (picked)** | Few assumptions and easy to explain. Controls false alarms over all numbers and days together. Needs many days |
+| Change point formula such as PELT or CUSUM | Fast, but its limits assume long and regular data |
+| Bayesian model | Handles little data gracefully, but depends on starting assumptions that have to be defended |
+
+### What a simulation showed
+
+The method was tried on made-up histories before this design was written. The percentages depend on the assumed spread between days: about 0.2 to 0.3 on a log scale from day to day and 0.4 to 0.5 from session to session.
+
+- Shuffling single sessions is wrong. Sessions of one day resemble each other, and up to 99% of unchanged histories raised a false alarm. Whole days must be shuffled.
+- Projects differ, so days must be compared within the same project. Without that, up to 91% were false alarms.
+- Long phases of different work look exactly like a jump. Requiring two projects is not enough (30 to 97% false alarms). A check for waves in the rest of the history is needed as well.
+
+With 60 active days:
+
+| Rule | False alarms, no long phases | False alarms, long phases | 1.8 times jump found, no long phases |
+|---|---|---|---|
+| No extra rule | 4% | 46 to 99% | 99% |
+| Two projects | 2 to 3% | 30 to 97% | 97 to 99% |
+| Two projects and wave check | 1 to 3% | 0 to 8% | 78 to 80% |
+
+"No rise of 2 times or more" was said wrongly in at most 5% of the histories with a real rise of 2 times, with 30 and with 60 active days, with and without long phases. In histories without long phases, the range of days held the true day in 93 to 97% of cases.
+
+Settings, all on a natural log scale:
+
+| Setting | Value |
+|---|---|
+| Numbers | 10, independent of each other |
+| Projects | 2 or 6. One main project per day, which changes with a chance of 20% per day. A second one on up to half of the days |
+| Spread between projects | 0, 0.2 or 0.25 |
+| Spread between days | 0.2 |
+| Spread between sessions | 0.4, with 1 to 5 sessions per project and day |
+| Long phases | A new level with a chance of 20% per day, spread 0.25 or 0.4, for each project alone or for all together |
+| Jump | In one number, after 30, 50 or 80% of the days |
+| Repetitions | 300 histories with 200 shuffles each |
+
+Limits of this evidence:
+
+- The simulated phases affect all numbers at once.
+- 30 active days still gave up to 25% false alarms, which is why 60 are required.
+- In histories with long phases, a real jump is rarely confirmed. The same happens when one number jumps twice within the period, because the second jump looks like a wave. `--since` and `--until` can separate the two.
+
+## What the user sees
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `usagedrift` | Saves new numbers, then prints the report |
+| `usagedrift sync` | Only saves. Prints nothing on success, because the output of some hooks goes into the conversation |
+| `usagedrift versions` | Saves new numbers, then prints averages per version |
+
+| Option | Applies to | Default |
+|---|---|---|
+| `--since <YYYY-MM-DD>` | report, `versions` | 89 days before `--until` |
+| `--until <YYYY-MM-DD>` | report, `versions` | today |
+| `--json` | report, `versions` | off |
+| `--logs <DIR>` | all, can be repeated | `$CLAUDE_CONFIG_DIR/projects`, otherwise `~/.claude/projects` |
+| `--store <FILE>` | all | `usage.db` in the data folder of the system, see "Store" |
+
+`--since` and `--until` include the given day. Days are calendar days in the time zone of the system.
+
+Exit codes: 0 when the command worked, whatever the report says; 1 when it failed; 2 for wrong options. Reports go to standard output, warnings and errors to standard error.
+
+### Report
+
+A confirmed jump:
+
+```text
+usagedrift: 29 September to 27 December 2026
+64 active days, 212 sessions, 9,412 calls
+
+CONFIRMED  Cache writes per call, main session: 1.8 times higher
+  since about 13 December (11 to 15 December)
+  7,400 before, 13,300 after
+  With the same model and effort: 1.7 times
+
+  Changed around that day:
+    version   2.1.337 to 2.1.346
+  Did not change: model, effort, plugins, entry point, projects
+
+  This shows what changed at the same time, not what caused it.
+
+NO RISE OF 2 TIMES OR MORE until 17 December
+  Main session: cache reads per call, output per call, calls per prompt
+  Subagents: cache writes per call, cache reads per call, output per call
+
+NO CHANGE OF 25 POINTS OR MORE until 17 December
+  Main session, subagents: share of cache writes that last 1 hour
+
+NOT ENOUGH DATA
+  Subagents: calls per prompt
+```
+
+A jump that is not confirmed keeps its figures:
+
+```text
+NOT CONFIRMED  Cache writes per call, main session: 1.8 times higher
+  since about 13 December (6 to 13 December)
+  7,400 before, 13,700 after
+  Why not confirmed: 14 active days, 60 needed. Only one project has data
+  before and after.
+```
+
+When nothing rose:
+
+```text
+NO RISE OF 2 TIMES OR MORE in any number until 17 December
+
+  If your limit still runs out faster, there are two explanations left:
+    more work      31 prompts per active day before 14 December, 58 since
+    not in these logs, such as another device or how the server counts
+```
+
+The brief suggested "your tokens did not change, so the cause is not on this machine". That would be wrong when someone simply works more, so the report shows the amount of work next to it.
+
+Possible reasons for "not confirmed", each with its figures:
+
+1. Fewer than 60 active days.
+2. Chance could produce a jump this big.
+3. Fewer than two projects show it.
+4. The history moves in waves, so different phases of work cannot be told apart from a jump.
+5. Too many responses could not be read.
+
+Every number of both roles gets exactly one status. The first rule that fits decides:
+
+| Status | Rule |
+|---|---|
+| Confirmed | Passes every condition in "Finding a jump" |
+| Not confirmed | Stronger than chance (step 5), but fails another condition |
+| No large change | A rise of 2 times is ruled out. For the 1-hour share: a change of 25 percentage points in either direction |
+| Not confirmed | The best split shows a rise or drop of at least 1.25 times, or 10 percentage points for the share |
+| Not enough data | Everything else |
+
+The report shows the figures of at most three unconfirmed jumps, the clearest first, so that noise does not look like a list of findings. It names the other unconfirmed numbers in one line. The JSON contains the figures of all of them. Drops are reported in the same way as rises.
+
+### Versions
+
+```text
+Main session, per call
+version  sessions  calls  cache reads  cache writes  output  1 h writes
+2.1.330         4    156         337k          8.3k    1.9k        100%
+2.1.337         6    173         303k          7.4k    2.0k         85%
+2.1.346         2    550         490k         13.7k    2.1k         69%
+```
+
+A second table shows subagents. The averages are plain totals divided by calls, so they can be compared with figures people post in issues. A line below the tables says that they are not a test.
+
+### JSON
+
+`--json` prints one object with `schema: 1`, the period, the totals, one entry per number and role with its status (`confirmed`, `not_confirmed`, `no_large_change`, `not_enough_data`), the figures, the day and range, the reasons, the changes around the day, and the warnings. Unknown values are `null`, never 0. The plan lists every field.
+
+### Unreadable entries
+
+```text
+warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
+         The log format may have changed. Please open an issue so that it can be
+         updated: https://github.com/mircea-ene/usagedrift/issues/new
+         Include: version 2.1.350, field "usage.output_tokens" missing
+```
+
+The warning names versions and fields, never content. If more than 5% of the responses in the period could not be read, nothing is confirmed or ruled out.
+
+## How it works
+
+Data flows one way:
+
+```text
+log files -> logs -> store -> series -> detect -> context -> report
+                          \-> versions
+```
+
+One package with a library and a small binary. Each part can be tested alone:
+
+| Part | Responsibility |
+|---|---|
+| `logs` | Finds files, reads responses, prompts and plugins, removes duplicates, counts what it cannot read |
+| `store` | Creates, updates and queries the SQLite file |
+| `series` | Turns stored totals into one value per number, role, project and day |
+| `detect` | Statistics only. Knows nothing about logs, versions or text |
+| `context` | Finds what changed around a day, and the effect with the same model and effort |
+| `versions` | Averages per version |
+| `report` | Text and JSON |
+| `cli` | Options, exit codes, order of the steps |
+
+### Reading logs
+
+- All `.jsonl` files below the log folder are read on every run, several at once. There is no record of files already read. That keeps the result correct when files are moved or copied. Links are not followed.
+- A response is an entry of type `assistant`. It can appear on several lines and in several files, so it is counted once per message id.
+- Entries with the model `<synthetic>` and API error messages are left out.
+- From each response: message id, session id, agent id, time, version, model, effort, entry point, working folder, and the token counts with 5-minute and 1-hour cache writes separate.
+- A response with an agent id belongs to a subagent, any other to the main session.
+- A prompt in the main session is a user entry that is not a tool result, not marked as meta or as a summary, and either has no origin or comes from a human. Messages from other sessions also count, although they are marked as meta. Prompts are counted once per entry id. Each started subagent counts as one prompt.
+- The project is the repository of the working folder: the nearest parent with a `.git`. A linked worktree counts as its main repository. If the folder no longer exists, the path without its worktree part counts (`.claude/worktrees/<name>`, `.superpowers/worktrees/<name>`, `.worktrees/<name>`). The store keeps the last folder name, plus a hash of the full path to tell two folders with the same name apart.
+- The first project found for a working folder is kept, so deleting or moving the folder later does not create a new project. Two separate clones of one repository count as two projects.
+- Plugins are taken from the names in skill listings, such as `plugin:skill`. Plugins without skills are missing there. The list of installed plugins with their versions is saved on every run, so plugin updates are known only from the first run on.
+- A missing version, model or token count makes a response unreadable. A missing effort or entry point is stored as unknown. A cut-off last line is ignored without a warning, because the session may still be running.
+
+### Store
+
+Location: `~/Library/Application Support/usagedrift/usage.db` on macOS, `$XDG_DATA_HOME/usagedrift/usage.db` or `~/.local/share/usagedrift/usage.db` on Linux, `%LOCALAPPDATA%\usagedrift\usage.db` on Windows. On macOS and Linux only the user can read it.
+
+- One row holds the totals for one conversation (main session or a single subagent), day, project, version, model, effort and entry point.
+- For each conversation, the new totals replace the stored ones if they contain at least as many responses. Running twice changes nothing, and deleted logs do not remove history.
+- Copied sessions: in the logs checked, a copied response always keeps the session id of the original, so it is never credited to the copy. If one message id does appear under two session ids, it counts for the session that is already stored, otherwise for the one with the earlier first response, and the report warns. If a future log format gives copies a new session id, a session whose original log was deleted before the copy was read could be counted twice. The local check looks for this case.
+- Another table links hashed working folders to projects.
+- Other tables hold plugins per session and day, installed plugin versions per day, and unreadable entries per conversation, day and version.
+- The store contains no prompts, answers, file contents or full paths.
+- Each sync is one transaction. A second run at the same time waits up to 5 seconds, then reports an error.
+- The file carries a format number. A newer format than the program knows is an error with the advice to update. The file is never deleted or recreated on its own.
+
+### Numbers
+
+One value per project and day, separately for the main session and subagents:
+
+| Number | Value | Scale in the test |
+|---|---|---|
+| Cache writes, cache reads, output per call | tokens divided by calls | logarithm of value + 1 |
+| Calls per prompt | calls divided by prompts | logarithm |
+| Share of cache writes that last 1 hour | part of all cache writes | as it is |
+
+A project's day needs at least 5 calls to count. Calls per prompt also needs a prompt, and the share needs cache writes. An active day of a number is a day with at least one value.
+
+### Finding a jump
+
+1. For every possible split between two active days, fit one average per project and one common jump together. The size of the jump therefore comes only from changes within projects, also when projects are unevenly spread over time.
+2. The strength of a split is the size divided by its standard error.
+3. A split needs enough data: the sum over all projects of `before × after / (before + after)`, counted in days, must be at least 2.5. That equals 5 days before and 5 after in one project. The strongest valid split is the candidate.
+4. Shuffle the order of whole days 1,999 times. All numbers, both roles and all projects of a day stay together. Each time, fit all splits again and note the strongest one over all numbers.
+5. The jump must be stronger than 95% of these. This keeps the limit of 1 in 20 for the whole report.
+6. The number must have at least 60 active days.
+7. At least two projects with 3 or more days before and after must show the jump in the same direction and with at least half its size.
+8. Wave check: from every number, remove its own strongest split, average the rest over the projects of a day, and measure how much each active day resembles the previous one (lag-1 autocorrelation). For the tested number, this value must be below 0.8 divided by the square root of the number of active days. The average over all numbers of both roles with a valid split must be below 0.
+9. The range contains all days whose split fits almost as well as the best one: `n × ln(rest of this split / rest of the best split)` is at most 6, where `n` is the number of values and "rest" is the sum of squared deviations.
+
+With fewer than 60 active days, nothing can be confirmed. The search then also accepts splits with a sum of 1, which equals 2 days before and 2 after in one project, so that short histories such as the one in issue 117010 still get figures.
+
+The random numbers start from a fixed value, so the same data always gives the same report.
+
+### Ruling out a rise
+
+This needs at least 30 active days, but neither two projects nor the wave check.
+
+1. Use only splits whose sum from step 3 is at least one ninth of the number of values. This leaves out the first and last days of the period.
+2. Take the cutoff that 95% of the shuffles of this number stay below, over these splits.
+3. For each split, add the cutoff times the standard error to the size of the jump. The largest result is the largest rise that still fits the data.
+4. If it is below 2 times, a rise of 2 times or more is ruled out until the last day of these splits. The report names that day.
+
+The limit of 5% holds for each number, not for the whole report.
+
+### What changed around the day
+
+- **Version:** used for the first time within the range.
+- **Plugins:** added, removed or updated within the range.
+- **Model, effort, entry point, project:** the share of calls differs by at least 25 percentage points before and after.
+- **Same model and effort:** the size of the jump is computed again, comparing only days with the same project, model and effort. If model or effort changed completely with the jump, the report says that the two cannot be separated.
+
+If nothing is found, the report says so. It does not guess.
+
+## Quality
+
+### Tests
+
+- Every part has unit tests with made-up entries. The command line is tested through the binary on all three systems.
+- Reading: duplicates across files, copied sessions, missing fields, cut-off lines, unknown entry types, worktrees, time zones.
+- Store: two runs in a row, deleted logs, two runs at once, a newer format.
+- Report: fixed expected text and JSON for every status.
+
+### Proof of the statistics
+
+A generator makes histories with known properties. CI checks these limits with 60 active days, two and six projects. The histories use the settings from "What a simulation showed". The limits leave room for the limited number of repetitions in CI:
+
+| Check | Limit |
+|---|---|
+| False alarms without long phases | at most 6% |
+| False alarms with long phases | at most 11% |
+| 1.8 times jump confirmed, no long phases | at least 70% |
+| True day inside the range, no long phases | at least 88% |
+| "No rise of 2 times" said although a rise of 2 times happened | at most 8% |
+
+If a limit cannot be met, the method goes back to the user. The limits are not loosened quietly.
+
+**Issue 117010:** a made-up history has the public averages of that issue. `versions` must show the 1.8 times, and the report must show it as "not confirmed", because it has too few days.
+
+**Local check:** a developer tool reads the real logs of the person who runs it, draws days from them at random to build longer histories, and adds known jumps. It prints only how many were found and how many false alarms there were. Nothing from it goes into the repository.
+
+### Speed
+
+A full run over 1 GB of logs should take less than 3 seconds on a current laptop.
+
+## Technology
+
+Versions were checked on crates.io and in the documentation on 2026-12-27.
+
+| Purpose | Choice |
+|---|---|
+| Command line | `clap` 4.6 |
+| JSON | `serde` and `serde_json` 1.0 |
+| Store | `rusqlite` 0.44 with SQLite built in. This needs a C compiler when building from source, and Rust 1.89 |
+| Dates and time zones | `jiff` 1.1, which brings its own time zone data on Windows |
+| Reading files at the same time | `rayon` 1.12 |
+| Hash of project paths | `sha2` 0.11 |
+| Errors | `thiserror` 2.0 |
+| Tests | `assert_cmd` 2.2, `tempfile` 3.27 |
+| Releases | `dist` 0.34 |
+
+The statistics and the random number generator are written in the project, because they are small and have to give the same result on every system. No `unsafe` code. The tool never uses the network.
+
+## Release
+
+- CI runs tests, `clippy` and the format check on macOS, Linux and Windows.
+- `dist` builds binaries for macOS (Apple and Intel), Linux (x86-64 and ARM) and Windows (x86-64), with a shell and a PowerShell install script, a Homebrew formula and an npm package. A separate job publishes to crates.io.
+- Only the user can set this up: accounts on crates.io and npm, a public `homebrew-tap` repository, and the access tokens as secrets in the repository. Until then everything except publishing can be built and tested.
+- Nothing is published without the user's approval.
+
+## Assumptions
+
+These are smaller choices made while writing. Each one can be changed.
+
+1. All files are read on every run instead of remembering what was read.
+2. `sync` prints nothing on success.
+3. A project's day needs at least 5 calls.
+4. The limits for the wave check, the range and the 25 percentage points come from the simulation or from judgement. The tests above decide whether they stay.
+5. Messages from other sessions count as prompts, automatic notifications do not.
+6. More than 5% unreadable responses block every verdict.
+7. At most three unconfirmed jumps are shown with figures, and only if they reach 1.25 times or 10 points, or are stronger than chance.
+8. The report is in English and has no colours.
+9. For the 1-hour share, "no change" means that a change of 25 points is ruled out.
+10. "No rise" needs 30 active days.
+11. Users whose 90 days contain fewer than 60 active days can go further back with `--since`.
+
+## Risks
+
+- **Few confirmed answers.** Most people need about three months of history, and people whose work comes in phases may never get one. The figures and the list of changes remain useful without it.
+- **The log format is internal** and can change with any version. Unreadable entries are counted and reported.
+- **Claude Code could add this** to `/usage`.
