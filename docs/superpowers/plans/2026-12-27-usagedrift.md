@@ -488,7 +488,7 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
   - a version whose first day is the first day of the whole history is no change
   - a model that goes from 10% to 36% of calls is a `Share` change, one from 10% to 34% is not; the same for effort, entry point and project, with the project's name
   - an unknown effort is compared under the name `unknown`
-  - a plugin seen on or after the first day of the range and never before is added; one seen before and never after the last day of the range is removed, only if a later session lists plugins; a version that differs from the previous entry and has its day in the range is updated
+  - a plugin seen on or after the first day of the range and never before is added, if the first time is within the range; one seen before and never after the last day of the range is removed, only if a later session lists plugins and the last list before the range, or one within it, still has it; a version that differs from the previous entry and has its day in the range is updated
   - aspects without a change are in `unchanged`; plugins are in neither list if no session lists plugins on both sides
   - with the same mix `same_setup` is `Size`; if the model changes completely on the day, `Inseparable`; without a change of model or effort and with too little data, `NotEnoughData`. Too little data means a weight below 1, the minimum for a jump with few days: `size_at` returns `None` then
 - [ ] **Step 2:** Run `cargo test --lib context`. Expected: FAIL.
@@ -524,7 +524,7 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
   - with five unconfirmed jumps the three strongest are shown with figures, and the others follow in one line `Also not confirmed: …`
   - numbers with different `judged_until` days are grouped by day; a one-day range is shown as `since about 13 December`
   - days in another year than `until` include the year
-  - the work block appears only if no rise is confirmed; without a figure for one side it is left out
+  - the two explanations appear only if no rise is shown, confirmed or not, and at least one number of the four without the share is `NoLargeChange`; in other reports without a confirmed rise only the line `Prompts per active day, main session: 31 before 14 December, 58 since` appears; without a figure for one side both are left out
   - no calls at all read `No responses found between 29 September and 27 December 2026.`
   - control characters in names are replaced by `?`
   - shared ids read `warning: 3 responses appear under two sessions and were counted once.`

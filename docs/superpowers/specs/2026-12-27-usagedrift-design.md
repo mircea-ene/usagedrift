@@ -180,9 +180,11 @@ NO RISE OF 2 TIMES OR MORE in any number until 17 December
     not in these logs, such as another device or how the server counts
 ```
 
+The two explanations appear only if the report shows no rise, confirmed or not, and rules out a rise of 2 times for at least one number. In all other reports without a confirmed rise, one line shows the amount of work without explaining it: `Prompts per active day, main session: 31 before 14 December, 58 since`.
+
 The brief suggested "your tokens did not change, so the cause is not on this machine". That would be wrong when someone simply works more, so the report shows the amount of work next to it.
 
-The size of a jump compares days within the same project, while the figures are plain averages over all projects, so that they can be checked with `usagedrift versions`. If the two differ by more than 1.1 times (5 points for the share), this line follows: "The averages differ from the 1.8 times because the mix of projects changed too."
+The size of a jump compares days within the same project, while the figures are plain averages over all projects, so that they can be checked with `usagedrift versions`. If the two differ by more than 1.1 times (5 points for the share), this line follows: "The averages differ from the 1.8 times because they are taken over all projects, while the jump is measured within each project."
 
 Possible reasons for "not confirmed", each with its figures:
 
@@ -303,7 +305,7 @@ A project's day needs at least 5 calls to count. Calls per prompt also needs a p
 5. The jump must be stronger than 95% of these. This keeps the limit of 1 in 20 for the whole report.
 6. The number must have at least 60 active days.
 7. At least two projects with 3 or more days before and after must show the jump in the same direction and with at least half its size.
-8. Wave check: from every number, remove its own strongest split, average the rest over the projects of a day, and measure how much each active day resembles the previous one (lag-1 autocorrelation). For the tested number, this value must be below 0.8 divided by the square root of the number of active days. The average over all numbers of both roles with a valid split must be below 0.
+8. Wave check: from every number, remove its own strongest split, average the rest over the projects of a day, and measure how much each active day resembles the previous one (lag-1 autocorrelation). For the tested number, this value must be below 0.8 divided by the square root of the number of active days. The average over all numbers of both roles with a valid split must be below 0. If removing the split leaves nothing, as with a share that is always 100% and then always 0%, there are no waves: the tested number passes, and it does not count in the average. If no number has a value left to average, that condition passes too.
 9. The range contains all days whose split fits almost as well as the best one: `n × ln(rest of this split / rest of the best split)` is at most 6, where `n` is the number of values and "rest" is the sum of squared deviations.
 
 With fewer than 60 active days, nothing can be confirmed. The search then also accepts splits with a sum of 1, which equals 2 days before and 2 after in one project, so that short histories such as the one in issue 117010 still get figures.
