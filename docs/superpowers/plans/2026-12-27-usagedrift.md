@@ -413,7 +413,7 @@ With `r` the value minus the average of its group, `b` and `a` the cells of a gr
 ```rust
 pub(super) fn two_groups(p: &Prepared, best: &Split) -> bool;                  // spec, step 7
 pub(super) fn wave(p: &Prepared, best: Option<&Split>) -> Option<f64>;         // lag-1 value, step 8
-pub(super) fn steady(own: f64, all: &[f64], active_days: usize) -> bool;
+pub(super) fn steady(own: Option<f64>, all: &[f64], active_days: usize) -> bool;   // Task 9 makes `own` optional
 pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usize);  // step 9
 ```
 
@@ -432,7 +432,7 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 
 **Parallel with:** 4, 5, 6, 12
 
-**Files:** `src/detect/mod.rs`
+**Files:** `src/detect/mod.rs`, and `steady` in `src/detect/checks.rs`
 
 - [ ] **Step 1:** Write failing tests:
   - 64 days, two groups, ten series with small alternating noise, a jump of ln 1.8 in the first after day 40: `beats_chance`, `two_groups` and `steady` are true, `size` is within 0.1 of ln 1.8, and the range contains day 40
@@ -516,7 +516,7 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 
 - [ ] **Step 1:** Write failing tests that build a `Report` by hand and compare the whole text with the examples in the spec under "Report" (confirmed, not confirmed, nothing rose), "Versions" and "Unreadable entries". Further tests:
   - a drop reads `1.8 times lower`; the share reads `Share of cache writes that last 1 hour, main session: from 100% to 69%`
-  - the line about the mix of projects appears if the averages and the size differ by more than 1.1 times, or 5 points for the share
+  - the line `The averages differ from the 1.8 times because they are taken over all projects, while the jump is measured within each project.` appears if the averages and the size differ by more than 1.1 times, or 5 points for the share
   - `Inseparable` reads `The model or effort changed at the same time, so the two cannot be separated.`; `NotEnoughData` reads `Not enough data to compare the same model and effort.`
   - no changes read `Nothing else in the logs changed around that day.`
   - an unconfirmed jump shows the same lines about the same model and what changed as a confirmed one; `This shows what changed at the same time, not what caused it.` appears once, after the last jump with figures
