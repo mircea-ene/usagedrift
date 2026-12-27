@@ -44,7 +44,7 @@ NO CHANGE OF 25 POINTS OR MORE from 15 October to 16 December
   Main session, subagents: share of cache writes that last 1 hour
 ```
 
-Plugins are in neither list here because the example was made with `--logs`, which does not read the installed plugins. A normal run reads them, but can say that they did not change only for days after your first run. "Entry point" is how you used Claude Code, such as the terminal or an editor. "With the same model and effort" is the size of the jump when only days with the same model and effort level are compared.
+Plugins are in neither list here because the example was made with `--logs`, which does not read the installed plugins. A normal run reads them, but can say that they did not change only for days after your first run. "Entry point" is how you used Claude Code, such as the terminal or an editor. "With the same model and effort" is the size of the jump when only days with the same model and effort level are compared. An `Unknown:` line names the effort level or entry point if at least 25% of the calls before or after the jump have none in the logs. For the effort level, the comparison then says "where known". "(used before)" marks a switch to a version used earlier, such as a downgrade.
 
 A change is "confirmed" when the number has at least 60 active days, chance is unlikely to explain the jump, at least two projects (repositories or folders) show it, and the number does not otherwise swing up and down for days at a time, as it can when your kind of work changes. A day is active for a number only if one project has enough use that day, at least 5 calls, so a number can have fewer active days than the header shows.
 
