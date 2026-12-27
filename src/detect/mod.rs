@@ -237,10 +237,12 @@ fn shuffled_days(days: usize, seed: u64) -> Vec<usize> {
 }
 
 /// Public domain generator by Sebastiano Vigna, <https://prng.di.unimi.it/splitmix.c>.
-struct SplitMix64(u64);
+/// Public only for the made-up data of the tests and the local check.
+#[doc(hidden)]
+pub struct SplitMix64(pub u64);
 
 impl SplitMix64 {
-    fn next(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -249,16 +251,21 @@ impl SplitMix64 {
     }
 
     /// A number from 0 to `max`, all equally likely.
-    fn up_to(&mut self, max: usize) -> usize {
+    pub fn up_to(&mut self, max: usize) -> usize {
         let count = max as u64 + 1;
         // The highest numbers would make some results more likely than others.
         let limit = u64::MAX - u64::MAX % count;
         loop {
-            let number = self.next();
+            let number = self.next_u64();
             if number < limit {
                 return (number % count) as usize;
             }
         }
+    }
+
+    /// At least 0 and below 1.
+    pub fn unit(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
     }
 }
 
@@ -277,7 +284,7 @@ mod tests {
 
     /// Independent noise between 0 and 1 for each day.
     fn noise(day: usize) -> f64 {
-        SplitMix64(1000 + day as u64).next() as f64 / u64::MAX as f64
+        SplitMix64(1000 + day as u64).next_u64() as f64 / u64::MAX as f64
     }
 
     /// Two groups that share one value per day, apart from their level.
@@ -594,8 +601,8 @@ mod tests {
     #[test]
     fn random_numbers_equal_the_reference() {
         let mut random = SplitMix64(1_234_567);
-        assert_eq!(random.next(), 6_457_827_717_110_365_317);
-        assert_eq!(random.next(), 3_203_168_211_198_807_973);
+        assert_eq!(random.next_u64(), 6_457_827_717_110_365_317);
+        assert_eq!(random.next_u64(), 3_203_168_211_198_807_973);
     }
 
     #[test]

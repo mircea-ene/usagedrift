@@ -4,10 +4,11 @@
 //! basic arithmetic and square roots are used, because functions such as `ln`
 //! can differ in the last digit between systems.
 
-use usagedrift::detect::{Cell, Input};
+use usagedrift::detect::{Cell, FULL_DAYS, Input, SplitMix64};
+use usagedrift::model::Number;
 
-pub const DAYS: usize = 60;
-pub const NUMBERS: usize = 10;
+pub const DAYS: usize = FULL_DAYS;
+pub const NUMBERS: usize = Number::ALL.len();
 
 /// Spreads are standard deviations on a natural log scale.
 #[derive(Debug, Clone, Copy)]
@@ -21,7 +22,7 @@ pub struct History {
 }
 
 /// Levels that last for several days, with their spread.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 pub enum Phases {
     None,
     /// Every project has its own.
@@ -119,41 +120,26 @@ fn series(
     cells
 }
 
-/// Public domain generator by Sebastiano Vigna, <https://prng.di.unimi.it/splitmix.c>.
-struct Random(u64);
+struct Random(SplitMix64);
 
 impl Random {
     fn new(seed: u64) -> Self {
         // `detect` shuffles with the same generator and small seeds. A start far
         // away from those keeps the data independent of the shuffles.
-        let mut random = Random(!seed);
-        Random(random.next())
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    /// At least 0 and below 1.
-    fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        Random(SplitMix64(SplitMix64(!seed).next_u64()))
     }
 
     fn chance(&mut self, chance: f64) -> bool {
-        self.unit() < chance
+        self.0.unit() < chance
     }
 
     fn below(&mut self, count: usize) -> usize {
-        (self.unit() * count as f64) as usize
+        (self.0.unit() * count as f64) as usize
     }
 
     /// Close to a normal distribution with mean 0 and standard deviation 1: the
     /// sum of twelve even ones, each with a variance of 1/12.
     fn normal(&mut self) -> f64 {
-        (0..12).map(|_| self.unit()).sum::<f64>() - 6.0
+        (0..12).map(|_| self.0.unit()).sum::<f64>() - 6.0
     }
 }

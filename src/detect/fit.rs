@@ -18,7 +18,7 @@ pub(super) struct Prepared {
     /// Only days with cells.
     days: Vec<DayCells>,
     /// Number of cells by group. A group without cells has 0.
-    group_sizes: Vec<usize>,
+    pub group_sizes: Vec<usize>,
     /// Sum of the squared residuals without a jump.
     tss: f64,
 }
@@ -191,6 +191,7 @@ fn group_weight(before: usize, size: usize) -> f64 {
 mod tests {
     use std::f64::consts::LN_2;
 
+    use super::super::SplitMix64;
     use super::*;
 
     fn cell(day: usize, group: usize, y: f64) -> Cell {
@@ -227,27 +228,10 @@ mod tests {
         first.chain(second).collect()
     }
 
-    /// Small linear congruential generator, enough for made-up data.
-    struct Random(u64);
-
-    impl Random {
-        fn unit(&mut self) -> f64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (self.0 >> 32) as f64 / (1u64 << 32) as f64
-        }
-
-        fn below(&mut self, limit: usize) -> usize {
-            (self.unit() * limit as f64) as usize
-        }
-    }
-
     /// Up to four groups with gaps in their numbers, and days without cells.
-    fn random_series(random: &mut Random) -> (usize, Vec<Cell>) {
-        let days = 8 + random.below(30);
-        let groups = 1 + random.below(4);
+    fn random_series(random: &mut SplitMix64) -> (usize, Vec<Cell>) {
+        let days = 8 + random.up_to(29);
+        let groups = 1 + random.up_to(3);
         let mut cells = Vec::new();
         for day in 0..days {
             for group in 0..groups {
@@ -346,7 +330,7 @@ mod tests {
 
     #[test]
     fn equals_a_direct_least_squares_fit() {
-        let mut random = Random(7);
+        let mut random = SplitMix64(7);
         let mut compared = 0;
         for _ in 0..50 {
             let (days, cells) = random_series(&mut random);
@@ -469,12 +453,12 @@ mod tests {
 
     #[test]
     fn another_order_equals_moving_the_days_by_hand() {
-        let mut random = Random(11);
+        let mut random = SplitMix64(11);
         for _ in 0..20 {
             let (days, cells) = random_series(&mut random);
             let mut order = same_order(days);
             for i in (1..days).rev() {
-                order.swap(i, random.below(i + 1));
+                order.swap(i, random.up_to(i));
             }
             let moved: Vec<Cell> = cells
                 .iter()
@@ -489,7 +473,7 @@ mod tests {
 
     #[test]
     fn the_order_of_the_cells_does_not_matter() {
-        let (days, cells) = random_series(&mut Random(3));
+        let (days, cells) = random_series(&mut SplitMix64(3));
         let reversed: Vec<Cell> = cells.iter().rev().copied().collect();
         let (a, b) = (prepare(&cells), prepare(&reversed));
         assert_eq!(a.cells, b.cells);

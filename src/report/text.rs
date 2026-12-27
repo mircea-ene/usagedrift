@@ -1,10 +1,13 @@
 //! Output as plain text.
 
+use std::collections::BTreeMap;
+
 use super::{Item, Jump, Report, Warning, Work};
 use crate::context::{Aspect, Change, SameSetup};
 use crate::detect;
 use crate::model::{Day, Metric, Number, Period, Role};
 use crate::report::verdict::{Reason, Status};
+use crate::series;
 use crate::versions::VersionRow;
 
 /// One less than the limit of 80, so that lines break as in the spec's examples.
@@ -329,20 +332,15 @@ impl Out {
             (false, "NO RISE OF 2 TIMES OR MORE"),
             (true, "NO CHANGE OF 25 POINTS OR MORE"),
         ] {
-            let of_kind = flat
-                .iter()
-                .filter(|(number, _)| (number.metric == Metric::HourShare) == is_share);
-            let mut spans: Vec<(Day, Day)> = of_kind.clone().map(|&(_, days)| days).collect();
-            spans.sort();
-            spans.dedup();
-            for span in spans {
-                let numbers: Vec<Number> = of_kind
-                    .clone()
-                    .filter(|&&(_, days)| days == span)
-                    .map(|&(number, _)| number)
-                    .collect();
+            let mut by_days: BTreeMap<(Day, Day), Vec<Number>> = BTreeMap::new();
+            for &(number, days) in &flat {
+                if (number.metric == Metric::HourShare) == is_share {
+                    by_days.entry(days).or_default().push(number);
+                }
+            }
+            for (days, numbers) in by_days {
                 self.blank();
-                let between = self.between(span);
+                let between = self.between(days);
                 self.line(&format!("{heading} {between}"), 2);
                 // Both roles have the same single share, so they fit on one line.
                 if is_share && numbers.len() == 2 {
@@ -478,22 +476,17 @@ fn table(rows: &[&VersionRow]) -> String {
     ];
     let mut lines = vec![header.map(String::from)];
     lines.extend(rows.iter().map(|row| {
-        let counts = row.counts;
-        let per_call = |total: u64| match counts.calls {
-            0 => "-".to_string(),
-            calls => short(total as f64 / calls as f64),
+        let average = |metric, show: fn(f64) -> String| {
+            series::value(metric, &row.counts).map_or("-".to_string(), show)
         };
         [
             clean(&row.version),
             thousands(row.sessions),
-            thousands(counts.calls),
-            per_call(counts.reads),
-            per_call(counts.writes),
-            per_call(counts.output),
-            match counts.writes {
-                0 => "-".to_string(),
-                writes => percent(counts.hour_writes as f64 / writes as f64),
-            },
+            thousands(row.counts.calls),
+            average(Metric::CacheReads, short),
+            average(Metric::CacheWrites, short),
+            average(Metric::Output, short),
+            average(Metric::HourShare, percent),
         ]
     }));
     let widths: [usize; 7] = std::array::from_fn(|i| {
@@ -773,42 +766,10 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
-    use crate::context::{Aspect, Change, SameSetup};
-    use crate::model::{Counts, Day, Metric, Number, Role};
-    use crate::report::verdict::{Reason, Status};
-    use crate::report::{Item, Jump, Work};
+    use crate::model::Counts;
+    use crate::report::samples::{jump, period};
 
     const CLOSING: &str = "This shows what changed at the same time, not what caused it.";
-
-    fn period() -> Period {
-        Period {
-            since: date(2026, 9, 29),
-            until: date(2026, 12, 27),
-        }
-    }
-
-    fn jump() -> Jump {
-        Jump {
-            since: date(2026, 12, 13),
-            range: (date(2026, 12, 11), date(2026, 12, 15)),
-            size: 1.8,
-            strength: 9.0,
-            before: 7400.0,
-            after: 13300.0,
-            same_setup: SameSetup::Size(1.7),
-            changes: vec![Change::Version {
-                from: vec!["2.1.337".into()],
-                to: vec!["2.1.346".into()],
-            }],
-            unchanged: vec![
-                Aspect::Model,
-                Aspect::Effort,
-                Aspect::Plugins,
-                Aspect::EntryPoint,
-                Aspect::Projects,
-            ],
-        }
-    }
 
     fn item(role: Role, metric: Metric, status: Status) -> Item {
         Item {

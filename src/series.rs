@@ -54,10 +54,12 @@ pub fn cells_by_setup(rows: &[Row], number: Number, days: &[Day]) -> Vec<detect:
 }
 
 /// The plain average over all rows.
-pub fn average(rows: &[Row], number: Number) -> Option<f64> {
+pub fn average<'a>(rows: impl IntoIterator<Item = &'a Row>, number: Number) -> Option<f64> {
     let mut total = Counts::default();
-    for row in rows.iter().filter(|row| row.id.role() == number.role) {
-        total += row.counts;
+    for row in rows {
+        if row.id.role() == number.role {
+            total += row.counts;
+        }
     }
     value(number.metric, &total)
 }

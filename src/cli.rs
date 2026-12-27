@@ -92,19 +92,21 @@ fn show(options: Shown, now: &ZonedDateTime, by_version: bool) -> Result<(), Err
     let period = period(&options, now.date(), by_version);
     let (store, shared_ids) = save(options.files, now)?;
     let data = store.load(period)?;
-    let warnings = report::warnings(&data, shared_ids);
-    let output = if by_version {
+    let (output, warnings) = if by_version {
+        let warnings = report::warnings(&data, shared_ids);
         let rows = versions::table(&data);
-        match options.json {
+        let output = match options.json {
             false => text::versions(period, &rows, &warnings),
             true => json::versions(period, &rows),
-        }
+        };
+        (output, warnings)
     } else {
         let report = report::build(&data, period, shared_ids, &Settings::default());
-        match options.json {
+        let output = match options.json {
             false => text::report(&report),
             true => json::report(&report),
-        }
+        };
+        (output, report.warnings)
     };
     print(&output)?;
     print_error(&text::warnings(&warnings));
@@ -141,7 +143,7 @@ fn period(options: &Shown, today: Day, by_version: bool) -> Period {
 /// appear under two sessions.
 fn save(files: Files, now: &ZonedDateTime) -> Result<(Store, u64), Error> {
     let (dirs, installed_plugins) = if files.logs.is_empty() {
-        let config = config_folder()?;
+        let config = logs::config_folder()?;
         let installed = config.join("plugins").join("installed_plugins.json");
         (vec![config.join("projects")], Some(installed))
     } else {
@@ -174,14 +176,6 @@ fn save(files: Files, now: &ZonedDateTime) -> Result<(Store, u64), Error> {
     Ok((store, scan.shared_ids))
 }
 
-/// The folder of Claude Code.
-fn config_folder() -> Result<PathBuf, Error> {
-    match env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(folder) if !folder.is_empty() => Ok(folder.into()),
-        _ => Ok(home_folder()?.join(".claude")),
-    }
-}
-
 /// Where programs of this system keep their data.
 fn data_folder() -> Result<PathBuf, Error> {
     // The specification of these folders on Linux says to ignore relative paths.
@@ -199,12 +193,11 @@ fn data_folder() -> Result<PathBuf, Error> {
     };
     match known {
         Some(folder) => Ok(folder),
-        None => Ok(home_folder()?.join(PathBuf::from_iter(below_home))),
+        None => {
+            let home = env::home_dir().ok_or(Error::NoHome)?;
+            Ok(home.join(PathBuf::from_iter(below_home)))
+        }
     }
-}
-
-fn home_folder() -> Result<PathBuf, Error> {
-    env::home_dir().ok_or(Error::NoHome)
 }
 
 /// `println!` would panic if a program such as `head` closes the output early.

@@ -11,6 +11,8 @@ use crate::series::{self, Series};
 use verdict::{Reason, Status, verdict};
 
 pub mod json;
+#[cfg(test)]
+mod samples;
 pub mod text;
 pub mod verdict;
 
@@ -74,8 +76,8 @@ pub struct Report {
 const RECENT_DAYS: i64 = 14;
 
 pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) -> Report {
-    let calls = data.rows.iter().map(|row| row.counts.calls).sum();
-    let unreadable = data.unreadable.iter().map(|entry| entry.count).sum::<u64>();
+    let calls = data.calls();
+    let unreadable = data.unreadable_count();
     // More than 5% of all responses, readable or not.
     let too_many_unreadable = 20 * unreadable > calls + unreadable;
 
@@ -121,13 +123,12 @@ pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) 
 
 /// What the user should know about the logs of a period.
 pub fn warnings(data: &Data, shared_ids: u64) -> Vec<Warning> {
-    let calls: u64 = data.rows.iter().map(|row| row.counts.calls).sum();
-    let unreadable: u64 = data.unreadable.iter().map(|entry| entry.count).sum();
+    let unreadable = data.unreadable_count();
     let mut warnings = Vec::new();
     if unreadable > 0 {
         warnings.push(Warning::Unreadable {
             count: unreadable,
-            total: calls + unreadable,
+            total: data.calls() + unreadable,
             details: details(&data.unreadable),
         });
     }
@@ -149,13 +150,11 @@ fn jump(data: &Data, number: Number, series: &Series, candidate: Candidate) -> J
         _ => size.exp(),
     };
     let average = |is_after: bool| {
-        let rows: Vec<Row> = data
+        let rows = data
             .rows
             .iter()
-            .filter(|row| (row.day >= since) == is_after)
-            .cloned()
-            .collect();
-        series::average(&rows, number).expect("a jump has values on both sides")
+            .filter(|row| (row.day >= since) == is_after);
+        series::average(rows, number).expect("a jump has values on both sides")
     };
     let found = context::changes(data, number, since, range);
     Jump {
@@ -217,7 +216,7 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
-    use crate::model::{ConversationId, Counts, Metric, Role, Row, Setup, Unreadable};
+    use crate::model::{ConversationId, Counts, Setup};
 
     const CALLS: u64 = 19;
 

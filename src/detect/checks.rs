@@ -6,7 +6,7 @@ use super::fit::{Prepared, Split};
 /// same direction and with at least half its size.
 pub(super) fn two_groups(p: &Prepared, best: &Split) -> bool {
     // A group has at most one value per day, so its values count its days.
-    let mut before = vec![(0, 0.0); group_count(p)];
+    let mut before = vec![(0, 0.0); p.group_sizes.len()];
     let mut after = before.clone();
     for cell in &p.cells {
         let side = if cell.day < best.first_after {
@@ -41,7 +41,7 @@ pub(super) fn wave(p: &Prepared, best: Option<&Split>) -> Option<f64> {
         }
     };
 
-    let mut groups = vec![(0, 0.0); group_count(p)];
+    let mut groups = vec![(0, 0.0); p.group_sizes.len()];
     for cell in &p.cells {
         let (count, sum) = &mut groups[cell.group];
         *count += 1;
@@ -93,10 +93,6 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
         })
 }
 
-fn group_count(p: &Prepared) -> usize {
-    p.cells.iter().map(|c| c.group + 1).max().unwrap_or(0)
-}
-
 fn average((count, sum): (usize, f64)) -> f64 {
     sum / count as f64
 }
@@ -105,8 +101,8 @@ fn average((count, sum): (usize, f64)) -> f64 {
 mod tests {
     use std::f64::consts::LN_2;
 
-    use super::super::Cell;
     use super::super::fit::{prepare, splits};
+    use super::super::{Cell, SplitMix64};
     use super::*;
 
     fn cell(day: usize, group: usize, y: f64) -> Cell {
@@ -116,18 +112,6 @@ mod tests {
     /// Small noise that switches its sign every day.
     fn alternating(day: usize) -> f64 {
         if day.is_multiple_of(2) { 0.05 } else { -0.05 }
-    }
-
-    /// Independent noise between -0.1 and 0.1 from a small linear congruential
-    /// generator.
-    fn independent_noise() -> impl FnMut() -> f64 {
-        let mut state = 1u64;
-        move || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (state >> 32) as f64 / (1u64 << 32) as f64 * 0.2 - 0.1
-        }
     }
 
     fn strongest(p: &Prepared) -> Split {
@@ -223,8 +207,11 @@ mod tests {
     #[test]
     fn the_jump_is_removed_within_groups() {
         // Group 0 has 30 days before day 30 and 5 after, group 1 has 5 and 30.
-        let mut noise = independent_noise();
-        let mut value = |day, base| base + if day >= 30 { LN_2 } else { 0.0 } + noise();
+        let mut random = SplitMix64(1);
+        let mut value = |day, base| {
+            let noise = 0.2 * random.unit() - 0.1;
+            base + if day >= 30 { LN_2 } else { 0.0 } + noise
+        };
         let mut cells: Vec<Cell> = (0..35).map(|day| cell(day, 0, value(day, 0.0))).collect();
         cells.extend((25..60).map(|day| cell(day, 1, value(day, 3.0))));
 

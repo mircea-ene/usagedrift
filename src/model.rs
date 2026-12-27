@@ -144,6 +144,17 @@ pub struct Data {
     pub plugin_versions: Vec<PluginVersion>,
 }
 
+impl Data {
+    pub fn calls(&self) -> u64 {
+        self.rows.iter().map(|row| row.counts.calls).sum()
+    }
+
+    /// Responses that could not be read.
+    pub fn unreadable_count(&self) -> u64 {
+        self.unreadable.iter().map(|entry| entry.count).sum()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -47,6 +48,14 @@ pub struct Source<'a> {
     pub installed_plugins: Option<&'a Path>,
     pub time_zone: &'a TimeZone,
     pub today: Day,
+}
+
+/// The folder of Claude Code. Its logs are in `projects`.
+pub fn config_folder() -> Result<PathBuf, Error> {
+    match env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(folder) if !folder.is_empty() => Ok(folder.into()),
+        _ => Ok(env::home_dir().ok_or(Error::NoHome)?.join(".claude")),
+    }
 }
 
 /// Reads all log files. The result does not depend on the order of the files.

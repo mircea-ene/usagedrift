@@ -11,9 +11,13 @@
 //! That keeps the spread of the days and how the numbers of a day go together,
 //! but not their order. So the check shows how often jumps are found and
 //! falsely confirmed in days like these, but not what trends and long phases do.
+//!
+//! Only the cache writes per call of the main session are sure to have all 60
+//! days. The other numbers can have fewer, and then they cannot be confirmed.
+//! The rule that more than 5% unreadable responses block every verdict is not
+//! applied. The check only prints their number.
 
 use std::collections::BTreeSet;
-use std::env;
 use std::panic;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,7 +27,7 @@ use clap::error::ErrorKind;
 use jiff::ZonedDateTime;
 use jiff::civil::date;
 
-use usagedrift::detect::{self, Cell, FULL_DAYS, Input, Settings};
+use usagedrift::detect::{self, Cell, FULL_DAYS, Input, Settings, SplitMix64};
 use usagedrift::logs::{self, Source};
 use usagedrift::model::{Metric, Number, Period, Role};
 use usagedrift::report::verdict::{Status, verdict};
@@ -131,7 +135,9 @@ fn check(logs: Vec<PathBuf>) -> Result<(), String> {
 /// Reads all days of the logs through a store that is removed again.
 fn read(mut dirs: Vec<PathBuf>) -> Result<History, String> {
     if dirs.is_empty() {
-        dirs.push(default_logs()?);
+        // The same folder as the program reads without `--logs`.
+        let config = logs::config_folder().map_err(|_| "cannot find your home folder")?;
+        dirs.push(config.join("projects"));
     }
     // Declared before the store, so that it is removed after the store closes.
     let folder = tempfile::tempdir().map_err(|_| "cannot create a temporary folder")?;
@@ -158,7 +164,7 @@ fn read(mut dirs: Vec<PathBuf>) -> Result<History, String> {
     Ok(History {
         input: keep_days_of(&series::build(&data.rows).input, changed_series()),
         shared_ids: scan.shared_ids,
-        unreadable: data.unreadable.iter().map(|entry| entry.count).sum(),
+        unreadable: data.unreadable_count(),
     })
 }
 
@@ -170,34 +176,11 @@ fn changed_series() -> usize {
         .expect("every number is in the list")
 }
 
-/// The same folder as the program reads without `--logs`.
-fn default_logs() -> Result<PathBuf, String> {
-    let config = match env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(folder) if !folder.is_empty() => PathBuf::from(folder),
-        _ => env::home_dir()
-            .ok_or("cannot find your home folder")?
-            .join(".claude"),
-    };
-    Ok(config.join("projects"))
-}
-
 /// A history of this many days, each drawn from all days of the input.
 fn resample(input: &Input, days: usize, seed: u64) -> Input {
-    let mut state = seed;
-    let drawn: Vec<usize> = (0..days)
-        .map(|_| (random(&mut state) % input.days as u64) as usize)
-        .collect();
+    let mut random = SplitMix64(seed);
+    let drawn: Vec<usize> = (0..days).map(|_| random.up_to(input.days - 1)).collect();
     select(input, &drawn)
-}
-
-/// Public domain generator SplitMix64 by Sebastiano Vigna,
-/// <https://prng.di.unimi.it/splitmix64.c>.
-fn random(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
 }
 
 /// The days of the input in this order, with all their cells.

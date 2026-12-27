@@ -10,12 +10,13 @@ use super::verdict::{Reason, Status};
 use super::{Item, Jump, Report, Warning, Work};
 use crate::context::{Aspect, Change, SameSetup};
 use crate::model::{Metric, Period, Role};
+use crate::series;
 use crate::versions::VersionRow;
 
 const SCHEMA: u32 = 1;
 
 pub fn report(r: &Report) -> String {
-    print(&ReportOut {
+    to_text(&ReportOut {
         schema: SCHEMA,
         period: period_out(r.period),
         active_days: r.active_days,
@@ -28,14 +29,14 @@ pub fn report(r: &Report) -> String {
 }
 
 pub fn versions(period: Period, rows: &[VersionRow]) -> String {
-    print(&VersionsOut {
+    to_text(&VersionsOut {
         schema: SCHEMA,
         period: period_out(period),
         versions: rows.iter().map(version_out).collect(),
     })
 }
 
-fn print(out: &impl Serialize) -> String {
+fn to_text(out: &impl Serialize) -> String {
     let mut text = serde_json::to_string_pretty(out).expect("plain structs always serialize");
     text.push('\n');
     text
@@ -256,17 +257,16 @@ fn warning_out(warning: &Warning) -> WarningOut<'_> {
 }
 
 fn version_out(row: &VersionRow) -> VersionOut<'_> {
-    let counts = row.counts;
-    let ratio = |part: u64, whole: u64| (whole > 0).then_some(part as f64 / whole as f64);
+    let value = |metric| series::value(metric, &row.counts);
     VersionOut {
         role: role_name(row.role),
         version: &row.version,
         sessions: row.sessions,
-        calls: counts.calls,
-        cache_reads_per_call: ratio(counts.reads, counts.calls),
-        cache_writes_per_call: ratio(counts.writes, counts.calls),
-        output_per_call: ratio(counts.output, counts.calls),
-        hour_share: ratio(counts.hour_writes, counts.writes),
+        calls: row.counts.calls,
+        cache_reads_per_call: value(Metric::CacheReads),
+        cache_writes_per_call: value(Metric::CacheWrites),
+        output_per_call: value(Metric::Output),
+        hour_share: value(Metric::HourShare),
     }
 }
 
@@ -323,40 +323,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::context::{Aspect, Change, SameSetup};
-    use crate::model::{Counts, Number, Role};
-    use crate::report::verdict::{Reason, Status};
-    use crate::report::{Item, Jump, Warning, Work};
-
-    fn period() -> Period {
-        Period {
-            since: date(2026, 9, 29),
-            until: date(2026, 12, 27),
-        }
-    }
-
-    fn jump() -> Jump {
-        Jump {
-            since: date(2026, 12, 13),
-            range: (date(2026, 12, 11), date(2026, 12, 15)),
-            size: 1.8,
-            strength: 9.0,
-            before: 7400.0,
-            after: 13300.0,
-            same_setup: SameSetup::Size(1.7),
-            changes: vec![Change::Version {
-                from: vec!["2.1.337".into()],
-                to: vec!["2.1.346".into()],
-            }],
-            unchanged: vec![
-                Aspect::Model,
-                Aspect::Effort,
-                Aspect::Plugins,
-                Aspect::EntryPoint,
-                Aspect::Projects,
-            ],
-        }
-    }
+    use crate::model::{Counts, Number};
+    use crate::report::samples::{jump, period};
 
     fn item(number: Number) -> Item {
         Item {
@@ -458,13 +426,6 @@ mod tests {
             .flat_map(|role| metrics.map(|(metric, unit)| (*role, metric, unit)))
             .collect();
         assert_eq!(names, expected);
-    }
-
-    #[test]
-    fn confirmed() {
-        let v = parsed_item(|i| i.status = Status::Confirmed);
-        assert_eq!(v["status"], "confirmed");
-        assert_eq!(v["reasons"], json!([]));
     }
 
     #[test]
