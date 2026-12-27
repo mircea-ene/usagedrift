@@ -2,7 +2,7 @@
 
 A command-line tool that finds the day your Claude Code usage changed, and what else changed with it.
 
-![Part of a report from made-up data: cache writes per call are 1.8 times higher since about 25 November, and the Claude Code version changed around that day](docs/images/report.png)
+![Example report: cache writes per call are 1.8 times higher since about 25 November, and the Claude Code version changed around that day](docs/images/report.png)
 
 > In development. There is no release yet, so you install it from source, and it can still change.
 
@@ -20,7 +20,7 @@ For each number it finds the day of the clearest jump and lists what else change
 
 ## Example
 
-This report comes from made-up logs:
+An example report, based on sample data:
 
 ```text
 usagedrift: 29 September to 27 December 2026
@@ -89,11 +89,11 @@ A report can name your project folders and plugins. An error message can name a 
 
 ## What it cannot tell you
 
-- **A recent jump, reliably.** We tested made-up histories with 60 active days, a jump of 1.8 or 3 times and no long phases (weeks of one kind of work, then weeks of another). With 12 active days after the jump, 65 to 78% were confirmed; with an earlier jump, 77 to 91%. Run it again some days later.
+- **A recent jump, reliably.** We measured this in simulations with 60 active days, a jump of 1.8 or 3 times and no long phases (weeks of one kind of work, then weeks of another). With 12 active days after the jump, 65 to 78% were confirmed; with an earlier jump, 77 to 91%. Run it again some days later.
 - **A jump hidden by long phases.** Then a real jump is rarely confirmed. The same happens when one number jumps twice in the period. `--since` and `--until` can separate the two, but each part needs its own 60 active days.
-- **That nothing rose at all.** "No rise of 2 times or more" means no lasting change of level between the two days it names. A rise of a few days, one before or after those days, or one in a project with fewer than 15 active days is not ruled out. It can also be wrong, for each number: in the tests, "in any project" was said in up to 6% of the histories where one of these projects really doubled between those days. "Over all projects together" was said in up to 5% where all projects doubled, but on average in 19 to 40% where only one did.
+- **That nothing rose at all.** "No rise of 2 times or more" means no lasting change of level between the two days it names. A rise of a few days, one before or after those days, or one in a project with fewer than 15 active days is not ruled out. It can also be wrong, for each number: in the simulations, "in any project" was said in up to 6% of the histories where one of these projects really doubled between those days. "Over all projects together" was said in up to 5% where all projects doubled, but on average in 19 to 40% where only one did.
 
-"Confirmed" can be wrong too. Without long phases, at most 1 in 20 test reports confirmed a jump that did not happen, and with them up to 11%. See the [design](docs/superpowers/specs/2026-12-27-usagedrift-design.md).
+"Confirmed" can be wrong too. Without long phases, at most 1 in 20 simulated reports confirmed a jump that did not happen, and with them up to 11%. See the [design](docs/superpowers/specs/2026-12-27-usagedrift-design.md).
 
 ## Build up history
 
