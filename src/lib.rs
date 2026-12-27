@@ -36,4 +36,8 @@ pub enum Error {
         "the store has format {found}, but this version of usagedrift only knows format {known}; please update usagedrift"
     )]
     NewerStore { found: i64, known: i64 },
+    #[error(
+        "{}: This file is not a usagedrift store. Choose another one with --store.", .0.display()
+    )]
+    NotAStore(PathBuf),
 }

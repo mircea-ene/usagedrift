@@ -1,8 +1,8 @@
 //! The SQLite file: schema, opening and sync.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{DirBuilder, OpenOptions};
-use std::io;
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
 
@@ -21,6 +21,10 @@ const WAIT: Duration = Duration::from_secs(5);
 
 /// The `user_version` of the file. 0 is a file without tables.
 const FORMAT: i64 = 1;
+
+/// The `application_id` of the file, "usdr". It tells a store from the
+/// databases of other programs.
+const MARKER: i32 = 0x7573_6472;
 
 const SCHEMA: &str = "
 CREATE TABLE project(id INTEGER PRIMARY KEY, path_hash BLOB NOT NULL UNIQUE, name TEXT NOT NULL);
@@ -51,10 +55,15 @@ impl Store {
     }
 
     fn open_waiting(file: &Path, wait: Duration) -> Result<Store, Error> {
-        create_file(file).map_err(|source| Error::Io {
-            path: file.to_path_buf(),
-            source,
-        })?;
+        let usable = create_file(file)
+            .and_then(|()| is_empty_or_store(file))
+            .map_err(|source| Error::Io {
+                path: file.to_path_buf(),
+                source,
+            })?;
+        if !usable {
+            return Err(Error::NotAStore(file.to_path_buf()));
+        }
         let (connection, found) = connect(file, wait).map_err(failed)?;
         if found > FORMAT {
             return Err(Error::NewerStore {
@@ -101,6 +110,18 @@ fn create_file(file: &Path) -> io::Result<()> {
     }
 }
 
+/// Reads the header without SQLite, which can change the file of another
+/// program or leave files next to it just by opening it. This must happen
+/// before SQLite opens the file: on Unix, closing a file releases all locks
+/// that the process holds on it.
+fn is_empty_or_store(file: &Path) -> io::Result<bool> {
+    let mut header = Vec::new();
+    File::open(file)?.take(100).read_to_end(&mut header)?;
+    let is_store = header.starts_with(b"SQLite format 3\0")
+        && header.get(68..72) == Some(&MARKER.to_be_bytes()[..]);
+    Ok(header.is_empty() || is_store)
+}
+
 /// Opens the file, creates the tables if it has none, and returns its format.
 fn connect(file: &Path, wait: Duration) -> rusqlite::Result<(Connection, i64)> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -112,6 +133,7 @@ fn connect(file: &Path, wait: Duration) -> rusqlite::Result<(Connection, i64)> {
         // Another run may have created the tables in the meantime.
         if format(&transaction)? == 0 {
             transaction.execute_batch(SCHEMA)?;
+            transaction.pragma_update(None, "application_id", MARKER)?;
             transaction.pragma_update(None, "user_version", FORMAT)?;
         }
         transaction.commit()?;
@@ -303,10 +325,11 @@ fn integer(count: u64) -> rusqlite::Result<i64> {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::env;
+    use std::ffi::OsString;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::Barrier;
-    use std::thread;
+    use std::process::{Child, Command, Stdio};
 
     use jiff::civil::date;
     use rusqlite::types::Value;
@@ -664,15 +687,88 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), before);
     }
 
-    #[test]
-    fn file_that_is_no_store_is_an_error_and_stays() {
-        let dir = tempdir().unwrap();
-        let file = dir.path().join("notes.txt");
-        let text = "These are notes and not a database. ".repeat(40);
-        fs::write(&file, &text).unwrap();
+    /// The name and content of every file in a folder.
+    fn files(dir: &Path) -> BTreeMap<OsString, Vec<u8>> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|entry| (entry.file_name(), fs::read(entry.path()).unwrap()))
+            .collect()
+    }
+
+    fn assert_refused(dir: &Path) {
+        let file = dir.join("usage.db");
+        let before = files(dir);
         let error = Store::open(&file).unwrap_err();
+        assert!(
+            matches!(&error, Error::NotAStore(path) if *path == file),
+            "{error:?}"
+        );
+        assert!(files(dir) == before, "a file changed");
+    }
+
+    #[test]
+    fn database_of_another_program_is_refused_and_stays() {
+        for content in [
+            "CREATE TABLE a(b)",
+            "PRAGMA application_id = 1",
+            "PRAGMA application_id = 1; PRAGMA user_version = 9; CREATE TABLE a(b)",
+            "PRAGMA journal_mode = WAL; CREATE TABLE a(b)",
+        ] {
+            let dir = tempdir().unwrap();
+            let other = Connection::open(dir.path().join("usage.db")).unwrap();
+            other.execute_batch(content).unwrap();
+            // Also while the other program is running.
+            assert_refused(dir.path());
+            drop(other);
+            assert_refused(dir.path());
+        }
+    }
+
+    #[test]
+    fn file_that_is_no_database_is_refused_and_stays() {
+        let notes = "These are notes and not a database. ".repeat(40);
+        for content in ["x", "SQLite format 3\0", &notes] {
+            let dir = tempdir().unwrap();
+            fs::write(dir.path().join("usage.db"), content).unwrap();
+            assert_refused(dir.path());
+        }
+    }
+
+    #[test]
+    fn empty_file_becomes_a_store() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("usage.db");
+        fs::write(&file, "").unwrap();
+        Store::open(&file).unwrap();
+        let store = Store::open(&file).unwrap();
+        assert_eq!(numbers(&store, "PRAGMA user_version"), [1]);
+        assert_eq!(numbers(&store, "PRAGMA application_id"), [0x7573_6472]);
+    }
+
+    #[test]
+    fn sync_that_fails_halfway_changes_nothing() {
+        let (dir, mut store) = temp_store();
+        let mut old = conversation("s1", None, &[(key(dir.path()), counts(3))]);
+        old.unreadable = vec![unreadable(1)];
+        store.sync(&scan(vec![old]), TODAY).unwrap();
+        let before = dump(&store);
+
+        let mut valid = conversation("s1", None, &[(key(dir.path().join("a")), counts(9))]);
+        valid.plugins = BTreeSet::from([(TODAY, "a".into())]);
+        let too_large = Counts {
+            reads: u64::MAX,
+            ..counts(1)
+        };
+        let invalid = conversation("s2", None, &[(key(dir.path()), too_large)]);
+        let error = store
+            .sync(&scan(vec![valid.clone(), invalid]), TODAY)
+            .unwrap_err();
         assert!(matches!(error, Error::Store(_)), "{error:?}");
-        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(dump(&store), before);
+
+        store.sync(&scan(vec![valid]), TODAY).unwrap();
+        assert_eq!(numbers(&store, "SELECT calls FROM total"), [9]);
     }
 
     #[test]
@@ -696,27 +792,42 @@ mod tests {
         assert_eq!(numbers(&store, "SELECT calls FROM total"), [4]);
     }
 
+    /// Starts this test again as separate processes, because SQLite handles
+    /// two connections of one process differently.
     #[test]
     fn runs_at_the_same_time_create_one_store_and_all_count() {
+        const FOLDER: &str = "USAGEDRIFT_TEST_FOLDER";
+        const SESSION: &str = "USAGEDRIFT_TEST_SESSION";
+        let store_in = |folder: &Path| Store::open(&folder.join("new").join("usage.db")).unwrap();
+
+        if let (Some(folder), Ok(session)) = (env::var_os(FOLDER), env::var(SESSION)) {
+            let folder = PathBuf::from(folder);
+            let totals = [(key(&folder), counts(3))];
+            let scan = scan(vec![
+                conversation("shared", None, &totals),
+                conversation(&session, None, &totals),
+            ]);
+            store_in(&folder).sync(&scan, TODAY).unwrap();
+            return;
+        }
+
         let dir = tempdir().unwrap();
-        let file = dir.path().join("new").join("usage.db");
-        let start = Barrier::new(8);
-        thread::scope(|scope| {
-            for run in 0..8 {
-                let (file, start, cwd) = (&file, &start, dir.path());
-                scope.spawn(move || {
-                    let own = format!("s{run}");
-                    let totals = [(key(cwd), counts(3))];
-                    let scan = scan(vec![
-                        conversation("shared", None, &totals),
-                        conversation(&own, None, &totals),
-                    ]);
-                    start.wait();
-                    Store::open(file).unwrap().sync(&scan, TODAY).unwrap();
-                });
-            }
-        });
-        let store = Store::open(&file).unwrap();
+        let name = "store::tests::runs_at_the_same_time_create_one_store_and_all_count";
+        let runs: Vec<Child> = (0..8)
+            .map(|run| {
+                Command::new(env::current_exe().unwrap())
+                    .args(["--exact", name])
+                    .env(FOLDER, dir.path())
+                    .env(SESSION, format!("s{run}"))
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for mut run in runs {
+            assert!(run.wait().unwrap().success());
+        }
+        let store = store_in(dir.path());
         assert_eq!(numbers(&store, "SELECT sum(calls) FROM total"), [9 * 3]);
         assert_eq!(numbers(&store, "SELECT count(*) FROM project"), [1]);
     }
