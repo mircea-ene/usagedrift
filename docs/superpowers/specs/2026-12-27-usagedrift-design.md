@@ -389,8 +389,8 @@ The statistics and the random number generator are written in the project, becau
 ## Release
 
 - CI runs tests, `clippy` and the format check on macOS, Linux and Windows.
-- `dist` builds binaries for macOS (Apple and Intel), Linux (x86-64 and ARM) and Windows (x86-64), with a shell and a PowerShell install script, a Homebrew formula and an npm package. A separate job publishes to crates.io.
-- Only the user can set this up: accounts on crates.io and npm, a public `homebrew-tap` repository, and the access tokens as secrets in the repository. Until then everything except publishing can be built and tested.
+- `dist` builds binaries for macOS (Apple and Intel), Linux (x86-64 and ARM) and Windows (x86-64), with a shell and a PowerShell install script, a Homebrew formula and an npm package. Separate jobs publish to crates.io and npm. The npm job uses npm's trusted publishing instead of a stored token, because npm removes direct publishing with tokens in January 2027. The owner publishes the first npm version by hand.
+- Only the user can set this up: accounts on crates.io and npm, a public `homebrew-tap` repository, the access tokens for Homebrew and crates.io as secrets in the repository, and the trusted publisher on npm. Until then everything except publishing can be built and tested.
 - Nothing is published without the user's approval.
 
 ## Assumptions
