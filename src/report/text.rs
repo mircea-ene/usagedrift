@@ -1,18 +1,1310 @@
 //! Output as plain text.
 
-use super::{Report, Warning};
-use crate::model::Period;
+use super::{Item, Jump, Report, Warning, Work};
+use crate::context::{Aspect, Change, SameSetup};
+use crate::detect;
+use crate::model::{Day, Metric, Number, Period, Role};
+use crate::report::verdict::{Reason, Status};
 use crate::versions::VersionRow;
 
+/// One less than the limit of 80, so that lines break as in the spec's examples.
+const WIDTH: usize = 79;
+
+/// Unconfirmed jumps that are shown with their figures.
+const SHOWN_UNCONFIRMED: usize = 3;
+
 pub fn report(r: &Report) -> String {
-    todo!()
+    if r.calls == 0 {
+        return no_responses(r.period);
+    }
+    let Period { since, until } = r.period;
+    let mut out = Out {
+        text: String::new(),
+        until,
+    };
+    out.line(&format!("usagedrift: {}", out.span(since, until, true)), 0);
+    out.line(
+        &format!(
+            "{}, {}, {}",
+            count(r.active_days as u64, "active day"),
+            count(r.sessions, "session"),
+            count(r.calls, "call")
+        ),
+        0,
+    );
+    out.jumps(&r.items);
+    out.judged(&r.items);
+    out.not_enough_data(&r.items);
+    if let Some(work) = r.work
+        && !r.items.iter().any(is_confirmed_rise)
+    {
+        out.work(work);
+    }
+    out.text
 }
 
 pub fn versions(period: Period, rows: &[VersionRow]) -> String {
-    todo!()
+    if rows.is_empty() {
+        return no_responses(period);
+    }
+    let mut text = String::new();
+    for (role, heading) in [(Role::Main, "Main session"), (Role::Subagent, "Subagents")] {
+        let rows: Vec<&VersionRow> = rows.iter().filter(|row| row.role == role).collect();
+        if !rows.is_empty() {
+            text += &format!("{heading}, per call\n{}\n", table(&rows));
+        }
+    }
+    text + "These are plain averages, not a test.\n"
 }
 
 /// An empty string without warnings.
 pub fn warnings(w: &[Warning]) -> String {
-    todo!()
+    let mut out = Out {
+        text: String::new(),
+        until: Day::MAX,
+    };
+    for warning in w {
+        match warning {
+            Warning::Unreadable {
+                count,
+                total,
+                details,
+            } => out.unreadable(*count, *total, details),
+            Warning::SharedIds(1) => out.line(
+                "warning: 1 response appears under two sessions and was counted once.",
+                9,
+            ),
+            Warning::SharedIds(n) => out.line(
+                &format!(
+                    "warning: {} responses appear under two sessions and were counted once.",
+                    thousands(*n)
+                ),
+                9,
+            ),
+        }
+    }
+    out.text
+}
+
+struct Out {
+    text: String,
+    /// Days of its year are written without a year.
+    until: Day,
+}
+
+impl Out {
+    fn blank(&mut self) {
+        self.text.push('\n');
+    }
+
+    /// Adds a line, broken at spaces. Further lines are indented by `hanging`.
+    fn line(&mut self, line: &str, hanging: usize) {
+        let mut length = 0;
+        for (i, word) in line.split(' ').enumerate() {
+            let next = word.chars().count();
+            if i > 0 {
+                if length + 1 + next > WIDTH && !word.is_empty() {
+                    self.text.push('\n');
+                    self.text += &" ".repeat(hanging);
+                    length = hanging;
+                } else {
+                    self.text.push(' ');
+                    length += 1;
+                }
+            }
+            self.text += word;
+            length += next;
+        }
+        self.text.push('\n');
+    }
+
+    fn day(&self, day: Day) -> String {
+        if day.year() == self.until.year() {
+            day.strftime("%-d %B").to_string()
+        } else {
+            full_date(day)
+        }
+    }
+
+    /// "11 to 15 December", or both dates in full if the months differ.
+    fn span(&self, from: Day, to: Day, with_year: bool) -> String {
+        let end = if with_year {
+            full_date(to)
+        } else {
+            self.day(to)
+        };
+        if (from.year(), from.month()) == (to.year(), to.month()) {
+            format!("{} to {end}", from.day())
+        } else {
+            format!("{} to {end}", self.day(from))
+        }
+    }
+
+    fn jumps(&mut self, items: &[Item]) {
+        let with_status = |status| {
+            let mut found: Vec<(&Item, &Jump)> = items
+                .iter()
+                .filter(|item| item.status == status)
+                .filter_map(|item| Some((item, item.jump.as_ref()?)))
+                .collect();
+            found.sort_by(|a, b| b.1.strength.abs().total_cmp(&a.1.strength.abs()));
+            found
+        };
+        let mut shown = with_status(Status::Confirmed);
+        let mut others = with_status(Status::NotConfirmed);
+        let rest = others.split_off(others.len().min(SHOWN_UNCONFIRMED));
+        shown.append(&mut others);
+
+        for (item, jump) in &shown {
+            self.blank();
+            self.jump(item, jump);
+        }
+        if !shown.is_empty() {
+            self.blank();
+            self.line(
+                "  This shows what changed at the same time, not what caused it.",
+                2,
+            );
+        }
+        if !rest.is_empty() {
+            let names: Vec<String> = rest
+                .iter()
+                .map(|(item, _)| {
+                    let Number { role, metric } = item.number;
+                    format!("{} ({})", metric_name(metric), role_name(role))
+                })
+                .collect();
+            self.blank();
+            self.line(&format!("Also not confirmed: {}", names.join(", ")), 2);
+        }
+    }
+
+    fn jump(&mut self, item: &Item, jump: &Jump) {
+        let Number { role, metric } = item.number;
+        let is_share = metric == Metric::HourShare;
+        let status = if item.status == Status::Confirmed {
+            "CONFIRMED"
+        } else {
+            "NOT CONFIRMED"
+        };
+        let name = capitalized(metric_name(metric));
+        let change = if is_share {
+            format!("from {} to {}", percent(jump.before), percent(jump.after))
+        } else {
+            factor(jump.size)
+        };
+        self.line(
+            &format!("{status}  {name}, {}: {change}", role_name(role)),
+            2,
+        );
+
+        let (first, last) = jump.range;
+        let range = if first == last {
+            String::new()
+        } else {
+            format!(" ({})", self.span(first, last, false))
+        };
+        self.line(&format!("  since about {}{range}", self.day(jump.since)), 2);
+
+        let value: fn(f64) -> String = if is_share { percent } else { figure };
+        self.line(
+            &format!(
+                "  {} before, {} after, over all projects",
+                value(jump.before),
+                value(jump.after)
+            ),
+            2,
+        );
+        self.mix(is_share, jump);
+        self.same_setup(is_share, jump);
+        if !item.reasons.is_empty() && item.status == Status::NotConfirmed {
+            let reasons: Vec<String> = item.reasons.iter().copied().map(reason_text).collect();
+            self.line(&format!("  Why not confirmed: {}.", reasons.join(". ")), 2);
+        }
+        self.changes(jump);
+    }
+
+    /// Says why the figures do not show the size of the jump.
+    fn mix(&mut self, is_share: bool, jump: &Jump) {
+        let differs = if is_share {
+            ((jump.after - jump.before) - jump.size).abs() > 0.05
+        } else {
+            let apart = jump.after / jump.before / jump.size;
+            apart.max(apart.recip()) > 1.1
+        };
+        if differs {
+            let size = if is_share {
+                points(jump.size)
+            } else {
+                times(jump.size)
+            };
+            self.line(
+                &format!(
+                    "  The averages differ from the {size} because the mix of projects changed too."
+                ),
+                2,
+            );
+        }
+    }
+
+    fn same_setup(&mut self, is_share: bool, jump: &Jump) {
+        let text = match jump.same_setup {
+            SameSetup::Size(size) => {
+                // The direction is only named if it is not that of the jump.
+                let size_text = if is_share {
+                    let direction = match (size < 0.0, jump.size < 0.0) {
+                        (true, false) => " lower",
+                        (false, true) => " higher",
+                        _ => "",
+                    };
+                    format!("{}{direction}", points(size))
+                } else if (size < 1.0) == (jump.size < 1.0) {
+                    times(size)
+                } else {
+                    factor(size)
+                };
+                format!("With the same model and effort: {size_text}")
+            }
+            SameSetup::Inseparable => {
+                "The model or effort changed at the same time, so the two cannot be separated."
+                    .to_string()
+            }
+            SameSetup::NotEnoughData => {
+                "Not enough data to compare the same model and effort.".to_string()
+            }
+        };
+        self.line(&format!("  {text}"), 2);
+    }
+
+    fn changes(&mut self, jump: &Jump) {
+        self.blank();
+        if jump.changes.is_empty() {
+            self.line("  Nothing else in the logs changed around that day.", 2);
+        } else {
+            self.line("  Changed around that day:", 2);
+            for change in &jump.changes {
+                let (label, what) = change_text(change);
+                self.line(&format!("    {label:<9} {what}"), 14);
+            }
+        }
+        if !jump.unchanged.is_empty() {
+            let names: Vec<&str> = jump.unchanged.iter().copied().map(aspect_name).collect();
+            self.line(&format!("  Did not change: {}", names.join(", ")), 4);
+        }
+    }
+
+    /// The numbers for which a large change is ruled out, by the day they are judged until.
+    fn judged(&mut self, items: &[Item]) {
+        let flat: Vec<(Number, Day)> = items
+            .iter()
+            .filter(|item| item.status == Status::NoLargeChange)
+            .filter_map(|item| Some((item.number, item.judged_until?)))
+            .collect();
+
+        if let Some(&(_, until)) = flat.first()
+            && flat.len() == Number::ALL.len()
+            && flat.iter().all(|&(_, day)| day == until)
+        {
+            self.blank();
+            let until = self.day(until);
+            self.line(
+                &format!("NO RISE OF 2 TIMES OR MORE in any number until {until}"),
+                2,
+            );
+            return;
+        }
+
+        for (is_share, heading) in [
+            (false, "NO RISE OF 2 TIMES OR MORE"),
+            (true, "NO CHANGE OF 25 POINTS OR MORE"),
+        ] {
+            let of_kind = flat
+                .iter()
+                .filter(|(number, _)| (number.metric == Metric::HourShare) == is_share);
+            let mut days: Vec<Day> = of_kind.clone().map(|&(_, day)| day).collect();
+            days.sort();
+            days.dedup();
+            for day in days {
+                let numbers: Vec<Number> = of_kind
+                    .clone()
+                    .filter(|&&(_, d)| d == day)
+                    .map(|&(number, _)| number)
+                    .collect();
+                self.blank();
+                let until = self.day(day);
+                self.line(&format!("{heading} until {until}"), 2);
+                // Both roles have the same single share, so they fit on one line.
+                if is_share && numbers.len() == 2 {
+                    let share = metric_name(Metric::HourShare);
+                    self.line(&format!("  Main session, subagents: {share}"), 4);
+                } else {
+                    self.by_role(&numbers);
+                }
+            }
+        }
+    }
+
+    fn not_enough_data(&mut self, items: &[Item]) {
+        let numbers: Vec<Number> = items
+            .iter()
+            .filter(|item| item.status == Status::NotEnoughData)
+            .map(|item| item.number)
+            .collect();
+        if !numbers.is_empty() {
+            self.blank();
+            self.line("NOT ENOUGH DATA", 0);
+            self.by_role(&numbers);
+        }
+    }
+
+    fn by_role(&mut self, numbers: &[Number]) {
+        for (role, heading) in [(Role::Main, "Main session"), (Role::Subagent, "Subagents")] {
+            let names: Vec<&str> = numbers
+                .iter()
+                .filter(|number| number.role == role)
+                .map(|number| metric_name(number.metric))
+                .collect();
+            if !names.is_empty() {
+                self.line(&format!("  {heading}: {}", names.join(", ")), 4);
+            }
+        }
+    }
+
+    fn work(&mut self, work: Work) {
+        let (Some(before), Some(after)) = (work.before, work.after) else {
+            return;
+        };
+        self.blank();
+        self.line(
+            "  If your limit still runs out faster, there are two explanations left:",
+            2,
+        );
+        let prompts = if per_day(before) == "1" {
+            "prompt"
+        } else {
+            "prompts"
+        };
+        self.line(
+            &format!(
+                "    more work      {} {prompts} per active day before {}, {} since",
+                per_day(before),
+                self.day(work.since),
+                per_day(after)
+            ),
+            19,
+        );
+        self.line(
+            "    not in these logs, such as another device or how the server counts",
+            19,
+        );
+    }
+
+    fn unreadable(&mut self, unread: u64, total: u64, details: &[(Option<String>, String, u64)]) {
+        let version_name = |version: &Option<String>| match version {
+            Some(version) => clean(version),
+            None => "unknown version".to_string(),
+        };
+        let mut versions: Vec<&Option<String>> = Vec::new();
+        for (version, _, _) in details {
+            if !versions.contains(&version) {
+                versions.push(version);
+            }
+        }
+        let known: Vec<String> = versions
+            .iter()
+            .filter_map(|v| v.as_deref())
+            .map(clean)
+            .collect();
+        let mut names = Vec::new();
+        match known.as_slice() {
+            [] => {}
+            [one] => names.push(format!("version {one}")),
+            several => names.push(format!("versions {}", list(several))),
+        }
+        if versions.contains(&&None) {
+            names.push(version_name(&None));
+        }
+        self.line(
+            &format!(
+                "warning: {} of {} could not be read, all from {}.",
+                thousands(unread),
+                count(total, "response"),
+                list(&names)
+            ),
+            9,
+        );
+        self.text +=
+            "         The log format may have changed. Please open an issue so that it can be
+         updated: https://github.com/mircea-ene/usagedrift/issues/new
+";
+        for (version, field, _) in details {
+            let version = match version {
+                Some(_) => format!("version {}", version_name(version)),
+                None => version_name(version),
+            };
+            let problem = if field == "line" {
+                "line is not valid JSON".to_string()
+            } else {
+                format!("field \"{}\" missing", clean(field))
+            };
+            self.line(&format!("         Include: {version}, {problem}"), 18);
+        }
+    }
+}
+
+fn table(rows: &[&VersionRow]) -> String {
+    let header = [
+        "version",
+        "sessions",
+        "calls",
+        "cache reads",
+        "cache writes",
+        "output",
+        "1 h writes",
+    ];
+    let mut lines = vec![header.map(String::from)];
+    lines.extend(rows.iter().map(|row| {
+        let counts = row.counts;
+        let per_call = |total: u64| match counts.calls {
+            0 => "-".to_string(),
+            calls => short(total as f64 / calls as f64),
+        };
+        [
+            clean(&row.version),
+            thousands(row.sessions),
+            thousands(counts.calls),
+            per_call(counts.reads),
+            per_call(counts.writes),
+            per_call(counts.output),
+            match counts.writes {
+                0 => "-".to_string(),
+                writes => percent(counts.hour_writes as f64 / writes as f64),
+            },
+        ]
+    }));
+    let widths: [usize; 7] = std::array::from_fn(|i| {
+        lines
+            .iter()
+            .map(|line| line[i].chars().count())
+            .max()
+            .unwrap_or(0)
+    });
+    lines
+        .iter()
+        .map(|line| {
+            let mut text = format!("{:<width$}", line[0], width = widths[0]);
+            for (cell, width) in line.iter().zip(widths).skip(1) {
+                text += &format!("  {cell:>width$}");
+            }
+            text + "\n"
+        })
+        .collect()
+}
+
+fn no_responses(period: Period) -> String {
+    let out = Out {
+        text: String::new(),
+        until: period.until,
+    };
+    format!(
+        "No responses found between {} and {}.\n",
+        out.day(period.since),
+        full_date(period.until)
+    )
+}
+
+fn full_date(day: Day) -> String {
+    day.strftime("%-d %B %Y").to_string()
+}
+
+fn is_confirmed_rise(item: &Item) -> bool {
+    item.status == Status::Confirmed
+        && item.jump.as_ref().is_some_and(|jump| {
+            let no_change = match item.number.metric {
+                Metric::HourShare => 0.0,
+                _ => 1.0,
+            };
+            jump.size > no_change
+        })
+}
+
+/// Names come from log files, so they must not control the terminal.
+fn clean(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// "a", "a and b" or "a, b and c".
+fn list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+fn count(n: u64, noun: &str) -> String {
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{} {noun}{plural}", thousands(n))
+}
+
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// Three significant digits.
+fn figure(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    // Rounding in exponent form first gets 999.96 right.
+    let rounded: f64 = format!("{value:.2e}").parse().unwrap_or(value);
+    let decimals = (2 - rounded.abs().log10().floor() as i32).max(0) as usize;
+    if decimals == 0 {
+        let sign = if rounded < 0.0 { "-" } else { "" };
+        format!("{sign}{}", thousands(rounded.abs() as u64))
+    } else {
+        format!("{rounded:.decimals$}")
+    }
+}
+
+/// As in the version table: 950, 8.3k, 337k, 1.2M.
+fn short(value: f64) -> String {
+    if value < 999.5 {
+        format!("{value:.0}")
+    } else if value < 99_950.0 {
+        format!("{:.1}k", value / 1e3)
+    } else if value < 999_500.0 {
+        format!("{:.0}k", value / 1e3)
+    } else {
+        format!("{:.1}M", value / 1e6)
+    }
+}
+
+fn per_day(prompts: f64) -> String {
+    if prompts < 9.95 {
+        let text = format!("{prompts:.1}");
+        text.strip_suffix(".0").unwrap_or(&text).to_string()
+    } else {
+        thousands(prompts.round() as u64)
+    }
+}
+
+fn percent(share: f64) -> String {
+    format!("{:.0}%", share * 100.0)
+}
+
+fn points(difference: f64) -> String {
+    let points = format!("{:.0}", difference.abs() * 100.0);
+    let plural = if points == "1" { "" } else { "s" };
+    format!("{points} point{plural}")
+}
+
+/// A factor without its direction: a drop to a half is "2.0 times" too.
+fn times(size: f64) -> String {
+    format!("{:.1} times", size.max(size.recip()))
+}
+
+fn factor(size: f64) -> String {
+    let direction = if size < 1.0 { "lower" } else { "higher" };
+    format!("{} {direction}", times(size))
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Main => "main session",
+        Role::Subagent => "subagents",
+    }
+}
+
+fn metric_name(metric: Metric) -> &'static str {
+    match metric {
+        Metric::CacheWrites => "cache writes per call",
+        Metric::CacheReads => "cache reads per call",
+        Metric::Output => "output per call",
+        Metric::CallsPerPrompt => "calls per prompt",
+        Metric::HourShare => "share of cache writes that last 1 hour",
+    }
+}
+
+fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+fn aspect_name(aspect: Aspect) -> &'static str {
+    match aspect {
+        Aspect::Version => "version",
+        Aspect::Model => "model",
+        Aspect::Effort => "effort",
+        Aspect::Plugins => "plugins",
+        Aspect::EntryPoint => "entry point",
+        Aspect::Projects => "projects",
+    }
+}
+
+/// The label of a changed line and what follows it.
+fn change_text(change: &Change) -> (&'static str, String) {
+    let cleaned = |names: &[String]| list(&names.iter().map(|n| clean(n)).collect::<Vec<_>>());
+    match change {
+        Change::Version { from, to } if from.is_empty() => {
+            ("version", format!("{} is new", cleaned(to)))
+        }
+        Change::Version { from, to } => {
+            ("version", format!("{} to {}", cleaned(from), cleaned(to)))
+        }
+        Change::PluginAdded(name) => ("plugin", format!("{} added", clean(name))),
+        Change::PluginRemoved(name) => ("plugin", format!("{} removed", clean(name))),
+        Change::PluginUpdated { name, from, to } => (
+            "plugin",
+            format!("{} {} to {}", clean(name), clean(from), clean(to)),
+        ),
+        Change::Share {
+            aspect,
+            name,
+            before,
+            after,
+        } => {
+            let label = match aspect {
+                Aspect::Projects => "project",
+                Aspect::Plugins => "plugin",
+                other => aspect_name(*other),
+            };
+            let shares = format!(
+                "{}: {} of calls before, {} after",
+                clean(name),
+                percent(*before),
+                percent(*after)
+            );
+            (label, shares)
+        }
+    }
+}
+
+fn reason_text(reason: Reason) -> String {
+    match reason {
+        Reason::FewDays { have } => format!(
+            "{}, {} needed",
+            count(have as u64, "active day"),
+            detect::FULL_DAYS
+        ),
+        Reason::Chance => "Chance could produce a jump this big".to_string(),
+        Reason::OneProject => "Fewer than two projects show it".to_string(),
+        Reason::Waves => "The history moves in waves, so different phases of work cannot be told \
+                          apart from a jump"
+            .to_string(),
+        Reason::Unreadable => "Too many responses could not be read".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+
+    use super::*;
+    use crate::context::{Aspect, Change, SameSetup};
+    use crate::model::{Counts, Day, Metric, Number, Role};
+    use crate::report::verdict::{Reason, Status};
+    use crate::report::{Item, Jump, Work};
+
+    const CLOSING: &str = "This shows what changed at the same time, not what caused it.";
+
+    fn period() -> Period {
+        Period {
+            since: date(2026, 9, 29),
+            until: date(2026, 12, 27),
+        }
+    }
+
+    fn jump() -> Jump {
+        Jump {
+            since: date(2026, 12, 13),
+            range: (date(2026, 12, 11), date(2026, 12, 15)),
+            size: 1.8,
+            strength: 9.0,
+            before: 7400.0,
+            after: 13300.0,
+            same_setup: SameSetup::Size(1.7),
+            changes: vec![Change::Version {
+                from: vec!["2.1.337".into()],
+                to: vec!["2.1.346".into()],
+            }],
+            unchanged: vec![
+                Aspect::Model,
+                Aspect::Effort,
+                Aspect::Plugins,
+                Aspect::EntryPoint,
+                Aspect::Projects,
+            ],
+        }
+    }
+
+    fn item(role: Role, metric: Metric, status: Status) -> Item {
+        Item {
+            number: Number { role, metric },
+            status,
+            reasons: vec![],
+            active_days: 64,
+            judged_until: (status == Status::NoLargeChange).then(|| date(2026, 12, 17)),
+            jump: None,
+        }
+    }
+
+    fn with_jump(status: Status, jump: Jump) -> Item {
+        Item {
+            jump: Some(jump),
+            ..item(Role::Main, Metric::CacheWrites, status)
+        }
+    }
+
+    fn all(status: Status) -> Vec<Item> {
+        Number::ALL
+            .into_iter()
+            .map(|n| item(n.role, n.metric, status))
+            .collect()
+    }
+
+    fn sample(items: Vec<Item>) -> Report {
+        Report {
+            period: period(),
+            active_days: 64,
+            sessions: 212,
+            calls: 9412,
+            items,
+            work: None,
+            warnings: vec![],
+        }
+    }
+
+    fn work(before: Option<f64>, after: Option<f64>) -> Option<Work> {
+        Some(Work {
+            since: date(2026, 12, 14),
+            before,
+            after,
+        })
+    }
+
+    /// The report without its two header lines and the blank line.
+    fn body(items: Vec<Item>) -> String {
+        report(&sample(items))
+            .splitn(4, '\n')
+            .nth(3)
+            .unwrap()
+            .to_string()
+    }
+
+    fn jump_text(change: impl FnOnce(&mut Jump)) -> String {
+        let mut j = jump();
+        change(&mut j);
+        body(vec![with_jump(Status::Confirmed, j)])
+    }
+
+    fn assert_short_lines(text: &str) {
+        for line in text.lines() {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
+    }
+
+    #[test]
+    fn confirmed_example() {
+        use Metric::*;
+        use Role::*;
+        use Status::{NoLargeChange as Flat, NotEnoughData};
+        let items = vec![
+            with_jump(Status::Confirmed, jump()),
+            item(Main, CacheReads, Flat),
+            item(Main, Output, Flat),
+            item(Main, CallsPerPrompt, Flat),
+            item(Main, HourShare, Flat),
+            item(Subagent, CacheWrites, Flat),
+            item(Subagent, CacheReads, Flat),
+            item(Subagent, Output, Flat),
+            item(Subagent, CallsPerPrompt, NotEnoughData),
+            item(Subagent, HourShare, Flat),
+        ];
+        let mut r = sample(items);
+        r.work = work(Some(31.0), Some(58.0));
+
+        assert_eq!(
+            report(&r),
+            "\
+usagedrift: 29 September to 27 December 2026
+64 active days, 212 sessions, 9,412 calls
+
+CONFIRMED  Cache writes per call, main session: 1.8 times higher
+  since about 13 December (11 to 15 December)
+  7,400 before, 13,300 after, over all projects
+  With the same model and effort: 1.7 times
+
+  Changed around that day:
+    version   2.1.337 to 2.1.346
+  Did not change: model, effort, plugins, entry point, projects
+
+  This shows what changed at the same time, not what caused it.
+
+NO RISE OF 2 TIMES OR MORE until 17 December
+  Main session: cache reads per call, output per call, calls per prompt
+  Subagents: cache writes per call, cache reads per call, output per call
+
+NO CHANGE OF 25 POINTS OR MORE until 17 December
+  Main session, subagents: share of cache writes that last 1 hour
+
+NOT ENOUGH DATA
+  Subagents: calls per prompt
+"
+        );
+    }
+
+    #[test]
+    fn not_confirmed_example() {
+        let mut j = jump();
+        j.range = (date(2026, 12, 6), date(2026, 12, 13));
+        j.after = 13700.0;
+        let mut i = with_jump(Status::NotConfirmed, j);
+        i.reasons = vec![Reason::FewDays { have: 14 }, Reason::OneProject];
+
+        assert_eq!(
+            body(vec![i]),
+            "\
+NOT CONFIRMED  Cache writes per call, main session: 1.8 times higher
+  since about 13 December (6 to 13 December)
+  7,400 before, 13,700 after, over all projects
+  With the same model and effort: 1.7 times
+  Why not confirmed: 14 active days, 60 needed. Fewer than two projects show
+  it.
+
+  Changed around that day:
+    version   2.1.337 to 2.1.346
+  Did not change: model, effort, plugins, entry point, projects
+
+  This shows what changed at the same time, not what caused it.
+"
+        );
+    }
+
+    #[test]
+    fn nothing_rose_example() {
+        let mut r = sample(all(Status::NoLargeChange));
+        r.work = work(Some(31.0), Some(58.0));
+
+        assert_eq!(
+            report(&r),
+            "\
+usagedrift: 29 September to 27 December 2026
+64 active days, 212 sessions, 9,412 calls
+
+NO RISE OF 2 TIMES OR MORE in any number until 17 December
+
+  If your limit still runs out faster, there are two explanations left:
+    more work      31 prompts per active day before 14 December, 58 since
+    not in these logs, such as another device or how the server counts
+"
+        );
+    }
+
+    #[test]
+    fn versions_example() {
+        let row = |role, version: &str, sessions, calls, reads, writes, output, hour| VersionRow {
+            role,
+            version: version.into(),
+            sessions,
+            counts: Counts {
+                calls,
+                prompts: 1,
+                writes: writes * calls,
+                hour_writes: writes * calls * hour / 100,
+                reads: reads * calls,
+                output: output * calls,
+            },
+        };
+        let rows = [
+            row(Role::Main, "2.1.330", 4, 156, 337_000, 8_300, 1_900, 100),
+            row(Role::Main, "2.1.337", 6, 173, 303_000, 7_400, 2_000, 85),
+            row(Role::Main, "2.1.346", 2, 550, 490_000, 13_700, 2_100, 69),
+            row(Role::Subagent, "2.1.346", 1, 2000, 950, 0, 20, 0),
+        ];
+
+        assert_eq!(
+            versions(period(), &rows),
+            "\
+Main session, per call
+version  sessions  calls  cache reads  cache writes  output  1 h writes
+2.1.330         4    156         337k          8.3k    1.9k        100%
+2.1.337         6    173         303k          7.4k    2.0k         85%
+2.1.346         2    550         490k         13.7k    2.1k         69%
+
+Subagents, per call
+version  sessions  calls  cache reads  cache writes  output  1 h writes
+2.1.346         1  2,000          950             0      20           -
+
+These are plain averages, not a test.
+"
+        );
+        assert_eq!(
+            versions(period(), &[]),
+            "No responses found between 29 September and 27 December 2026.\n"
+        );
+    }
+
+    fn unreadable(details: &[(Option<&str>, &str)]) -> String {
+        warnings(&[Warning::Unreadable {
+            count: 212,
+            total: 9412,
+            details: details
+                .iter()
+                .map(|&(version, field)| (version.map(Into::into), field.into(), 1))
+                .collect(),
+        }])
+    }
+
+    #[test]
+    fn unreadable_example() {
+        assert_eq!(
+            unreadable(&[(Some("2.1.350"), "usage.output_tokens")]),
+            "\
+warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
+         The log format may have changed. Please open an issue so that it can be
+         updated: https://github.com/mircea-ene/usagedrift/issues/new
+         Include: version 2.1.350, field \"usage.output_tokens\" missing
+"
+        );
+    }
+
+    #[test]
+    fn unreadable_entries_of_several_and_unknown_versions() {
+        let text = unreadable(&[
+            (Some("2.1.349"), "model"),
+            (Some("2.1.350"), "model"),
+            (Some("2.1.350"), "line"),
+        ]);
+        assert!(text.contains("all from versions 2.1.349\n         and 2.1.350.\n"));
+        assert!(text.ends_with(
+            "\
+         Include: version 2.1.349, field \"model\" missing
+         Include: version 2.1.350, field \"model\" missing
+         Include: version 2.1.350, line is not valid JSON
+"
+        ));
+        assert_short_lines(&text);
+
+        let text = unreadable(&[(None, "line")]);
+        assert!(text.contains("all from unknown version."));
+        assert!(text.contains("Include: unknown version, line is not valid JSON\n"));
+    }
+
+    #[test]
+    fn shared_ids_and_no_warnings() {
+        assert_eq!(
+            warnings(&[Warning::SharedIds(3)]),
+            "warning: 3 responses appear under two sessions and were counted once.\n"
+        );
+        assert_eq!(warnings(&[]), "");
+    }
+
+    #[test]
+    fn a_drop_reads_lower() {
+        let text = jump_text(|j| {
+            j.size = 1.0 / 1.8;
+            (j.before, j.after) = (13300.0, 7400.0);
+            j.same_setup = SameSetup::Size(1.0 / 1.7);
+        });
+        assert!(text.contains("main session: 1.8 times lower\n"));
+        assert!(text.contains("With the same model and effort: 1.7 times\n"));
+    }
+
+    #[test]
+    fn a_same_setup_size_in_the_other_direction_says_so() {
+        let text = jump_text(|j| j.same_setup = SameSetup::Size(1.0 / 1.2));
+        assert!(text.contains("With the same model and effort: 1.2 times lower\n"));
+    }
+
+    #[test]
+    fn the_share_reads_from_and_to() {
+        let mut j = jump();
+        (j.size, j.before, j.after) = (-0.31, 1.0, 0.69);
+        j.same_setup = SameSetup::Size(-0.3);
+        let mut i = with_jump(Status::Confirmed, j);
+        i.number.metric = Metric::HourShare;
+        let text = body(vec![i]);
+        assert!(text.starts_with(
+            "CONFIRMED  Share of cache writes that last 1 hour, main session: from 100% to\n  \
+             69%\n"
+        ));
+        assert!(text.contains("  100% before, 69% after, over all projects\n"));
+        assert!(text.contains("With the same model and effort: 30 points\n"));
+    }
+
+    #[test]
+    fn the_mix_line_needs_averages_that_do_not_match_the_size() {
+        let line = "  The averages differ from the 1.8 times because the mix of projects changed\n  too.\n";
+        let with_after = |after| jump_text(|j| j.after = after);
+        assert!(!with_after(7400.0 * 1.8 * 1.09).contains("averages differ"));
+        assert!(with_after(7400.0 * 1.8 * 1.11).contains(line));
+        assert!(with_after(7400.0 * 1.8 / 1.11).contains(line));
+    }
+
+    #[test]
+    fn the_mix_line_of_the_share_needs_more_than_5_points() {
+        let text = |after| {
+            let mut j = jump();
+            (j.size, j.before, j.after) = (0.3, 0.5, after);
+            let mut i = with_jump(Status::Confirmed, j);
+            i.number.metric = Metric::HourShare;
+            body(vec![i])
+        };
+        assert!(!text(0.84).contains("averages differ"));
+        assert!(text(0.86).contains("The averages differ from the 30 points because"));
+    }
+
+    #[test]
+    fn same_setup_without_a_size() {
+        let text = jump_text(|j| j.same_setup = SameSetup::Inseparable);
+        assert!(text.contains(
+            "  The model or effort changed at the same time, so the two cannot be separated.\n"
+        ));
+        let text = jump_text(|j| j.same_setup = SameSetup::NotEnoughData);
+        assert!(text.contains("  Not enough data to compare the same model and effort.\n"));
+    }
+
+    #[test]
+    fn no_changes_say_so() {
+        let text = jump_text(|j| j.changes.clear());
+        assert!(text.contains(
+            "\n\n  Nothing else in the logs changed around that day.\n  Did not change: model,"
+        ));
+        assert!(!text.contains("Changed around that day"));
+    }
+
+    #[test]
+    fn every_kind_of_change() {
+        let share = |aspect, name: &str| Change::Share {
+            aspect,
+            name: name.into(),
+            before: 0.1,
+            after: 0.36,
+        };
+        let text = jump_text(|j| {
+            j.changes = vec![
+                Change::Version {
+                    from: vec!["1".into(), "2".into()],
+                    to: vec!["3".into()],
+                },
+                share(Aspect::Model, "opus"),
+                share(Aspect::Effort, "high"),
+                Change::PluginAdded("a".into()),
+                Change::PluginRemoved("b".into()),
+                Change::PluginUpdated {
+                    name: "c".into(),
+                    from: "1.0".into(),
+                    to: "1.1".into(),
+                },
+                share(Aspect::EntryPoint, "cli"),
+                share(Aspect::Projects, "app"),
+            ];
+            j.unchanged.clear();
+        });
+        assert!(text.contains(
+            "  Changed around that day:
+    version   1 and 2 to 3
+    model     opus: 10% of calls before, 36% after
+    effort    high: 10% of calls before, 36% after
+    plugin    a added
+    plugin    b removed
+    plugin    c 1.0 to 1.1
+    entry point cli: 10% of calls before, 36% after
+    project   app: 10% of calls before, 36% after
+
+"
+        ));
+        assert!(!text.contains("Did not change"));
+    }
+
+    #[test]
+    fn three_strongest_unconfirmed_jumps_keep_their_figures() {
+        let metrics = [
+            Metric::CacheWrites,
+            Metric::CacheReads,
+            Metric::Output,
+            Metric::CallsPerPrompt,
+            Metric::HourShare,
+        ];
+        let items = metrics
+            .into_iter()
+            .zip([1.0, 5.0, 2.0, 4.0, 3.0])
+            .map(|(metric, strength)| {
+                let mut j = jump();
+                j.strength = strength;
+                let mut i = with_jump(Status::NotConfirmed, j);
+                i.number.metric = metric;
+                i.reasons = vec![Reason::Chance];
+                i
+            })
+            .collect();
+        let text = body(items);
+
+        let headings: Vec<_> = text
+            .lines()
+            .filter(|l| l.starts_with("NOT CONFIRMED"))
+            .collect();
+        assert_eq!(headings.len(), 3);
+        assert!(headings[0].contains("Cache reads"));
+        assert!(headings[1].contains("Calls per prompt"));
+        assert!(headings[2].contains("Share of cache"));
+        assert_eq!(text.matches(CLOSING).count(), 1);
+        assert!(text.ends_with(&format!(
+            "  {CLOSING}\n\nAlso not confirmed: output per call (main session), \
+             cache writes per call (main\n  session)\n"
+        )));
+        assert_short_lines(&text);
+    }
+
+    #[test]
+    fn every_reason() {
+        let mut i = with_jump(Status::NotConfirmed, jump());
+        i.reasons = vec![Reason::Chance, Reason::Waves, Reason::Unreadable];
+        let text = body(vec![i]).replace("\n  ", " ");
+        assert!(text.contains(
+            "Why not confirmed: Chance could produce a jump this big. The history moves in \
+             waves, so different phases of work cannot be told apart from a jump. Too many \
+             responses could not be read."
+        ));
+    }
+
+    #[test]
+    fn numbers_are_grouped_by_the_day_they_are_judged_until() {
+        let mut items = vec![
+            item(Role::Main, Metric::CacheWrites, Status::NoLargeChange),
+            item(Role::Main, Metric::CacheReads, Status::NoLargeChange),
+        ];
+        items[0].judged_until = Some(date(2026, 12, 20));
+        assert_eq!(
+            body(items),
+            "\
+NO RISE OF 2 TIMES OR MORE until 17 December
+  Main session: cache reads per call
+
+NO RISE OF 2 TIMES OR MORE until 20 December
+  Main session: cache writes per call
+"
+        );
+    }
+
+    #[test]
+    fn a_one_day_range_shows_no_range() {
+        let day = date(2026, 12, 13);
+        let text = jump_text(|j| j.range = (day, day));
+        assert!(text.contains("  since about 13 December\n"));
+    }
+
+    #[test]
+    fn days_of_another_year_include_the_year() {
+        let mut r = sample(vec![with_jump(
+            Status::Confirmed,
+            Jump {
+                since: date(2026, 1, 2),
+                range: (date(2025, 12, 30), date(2026, 1, 3)),
+                ..jump()
+            },
+        )]);
+        r.period = Period {
+            since: date(2025, 12, 1),
+            until: date(2026, 2, 1),
+        };
+        let text = report(&r);
+        assert!(text.starts_with("usagedrift: 1 December 2025 to 1 February 2026\n"));
+        assert!(text.contains("since about 2 January (30 December 2025 to 3 January)\n"));
+    }
+
+    #[test]
+    fn work_needs_no_confirmed_rise_and_both_figures() {
+        let has_work = |items: Vec<Item>, w: Option<Work>| {
+            let mut r = sample(items);
+            r.work = w;
+            report(&r).contains("more work")
+        };
+        let both = work(Some(31.0), Some(58.0));
+        let drop = Jump {
+            size: 0.5,
+            ..jump()
+        };
+        assert!(has_work(
+            vec![with_jump(Status::NotConfirmed, jump())],
+            both
+        ));
+        assert!(has_work(vec![with_jump(Status::Confirmed, drop)], both));
+        assert!(!has_work(vec![with_jump(Status::Confirmed, jump())], both));
+        assert!(!has_work(
+            all(Status::NoLargeChange),
+            work(None, Some(58.0))
+        ));
+        assert!(!has_work(
+            all(Status::NoLargeChange),
+            work(Some(31.0), None)
+        ));
+    }
+
+    #[test]
+    fn no_calls() {
+        let mut r = sample(all(Status::NotEnoughData));
+        r.calls = 0;
+        assert_eq!(
+            report(&r),
+            "No responses found between 29 September and 27 December 2026.\n"
+        );
+    }
+
+    #[test]
+    fn control_characters_in_names_are_replaced() {
+        let text = jump_text(|j| j.changes = vec![Change::PluginAdded("a\u{1b}[2J\nb".into())]);
+        assert!(text.contains("plugin    a?[2J?b added\n"));
+        let text = unreadable(&[(Some("1\r"), "a\tb")]);
+        assert!(text.contains("version 1?, field \"a?b\""));
+    }
+
+    #[test]
+    fn figures_have_three_significant_digits() {
+        for (value, expected) in [
+            (0.0, "0"),
+            (8.5, "8.50"),
+            (12.34, "12.3"),
+            (999.96, "1,000"),
+            (7400.0, "7,400"),
+            (337_421.0, "337,000"),
+            (1_234_567.0, "1,230,000"),
+        ] {
+            assert_eq!(figure(value), expected);
+        }
+    }
+
+    #[test]
+    fn the_short_form_of_the_version_table() {
+        for (value, expected) in [
+            (950.0, "950"),
+            (999.6, "1.0k"),
+            (8_300.0, "8.3k"),
+            (99_960.0, "100k"),
+            (337_421.0, "337k"),
+            (999_600.0, "1.0M"),
+        ] {
+            assert_eq!(short(value), expected);
+        }
+    }
+
+    #[test]
+    fn a_day_is_written_without_a_leading_zero() {
+        let day: Day = date(2026, 3, 5);
+        assert_eq!(full_date(day), "5 March 2026");
+    }
 }
