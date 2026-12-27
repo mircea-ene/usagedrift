@@ -44,7 +44,7 @@ JSON of the report. Every key is always present:
   "active_days": 64, "sessions": 212, "calls": 9412,
   "numbers": [{
     "role": "main", "metric": "cache_writes_per_call", "status": "confirmed",
-    "active_days": 64, "reasons": [], "judged_until": null,
+    "active_days": 64, "reasons": [], "judged_from": null, "judged_until": null,
     "jump": {
       "since": "2026-12-13", "range": ["2026-12-11", "2026-12-15"],
       "unit": "times", "size": 1.8, "before": 7400.0, "after": 13300.0,
@@ -67,7 +67,7 @@ JSON of the report. Every key is always present:
 - `unit`: `times` (a drop is below 1) or `share` (difference between -1 and 1, for `hour_share`).
 - `same_setup.status`: `size`, `inseparable`, `not_enough_data`; `size` is `null` for the last two.
 - `changes[].kind`: `version` (`from`, `to`), `plugin_added`, `plugin_removed` (`name`), `plugin_updated` (`name`, `from`, `to`), `share` (`aspect`, `name`, `before`, `after`). `aspect` and `unchanged` use `version`, `model`, `effort`, `plugins`, `entry_point`, `projects`.
-- `jump`, `work`, `judged_until` can be `null`. `warnings` can be empty.
+- `jump`, `work`, `judged_from`, `judged_until` can be `null`. `warnings` can be empty.
 
 JSON of `versions`: `{"schema": 1, "period": {...}, "versions": [{"role", "version", "sessions", "calls", "cache_reads_per_call", "cache_writes_per_call", "output_per_call", "hour_share"}]}`, sorted by role, then by the first day each version was used. `hour_share` is `null` without cache writes.
 
@@ -183,7 +183,7 @@ pub struct Input { pub days: usize, pub series: Vec<Vec<Cell>> }
 pub struct Settings { pub shuffles: usize, pub seed: u64 }            // Default: 1999, 1
 pub struct Candidate { pub first_after: usize, pub range: (usize, usize), pub size: f64,
                        pub strength: f64, pub beats_chance: bool, pub two_groups: bool, pub steady: bool }
-pub struct Bounds { pub low: f64, pub high: f64, pub last_day: usize }
+pub struct Bounds { pub low: f64, pub high: f64, pub first_day: usize, pub last_day: usize }
 pub struct Finding { pub active_days: usize, pub candidate: Option<Candidate>, pub bounds: Option<Bounds> }
 pub const FULL_DAYS: usize = 60;
 pub fn analyze(input: &Input, settings: &Settings) -> Vec<Finding>;   // same order as series
@@ -212,7 +212,7 @@ pub struct Jump { pub since: Day, pub range: (Day, Day), pub size: f64,   // fac
                   pub strength: f64, pub before: f64, pub after: f64,
                   pub same_setup: SameSetup, pub changes: Vec<Change>, pub unchanged: Vec<Aspect> }
 pub struct Item { pub number: Number, pub status: Status, pub reasons: Vec<Reason>,
-                  pub active_days: usize, pub judged_until: Option<Day>, pub jump: Option<Jump> }
+                  pub active_days: usize, pub judged: Option<(Day, Day)>, pub jump: Option<Jump> }
 pub struct Work { pub since: Day, pub before: Option<f64>, pub after: Option<f64> }
 pub enum Warning { Unreadable { count: u64, total: u64, details: Vec<(Option<String>, String, u64)> },
                    SharedIds(u64) }
@@ -339,8 +339,8 @@ CREATE TABLE unreadable(conversation INTEGER NOT NULL REFERENCES conversation ON
   day TEXT NOT NULL, version TEXT, field TEXT NOT NULL, count INTEGER NOT NULL);
 CREATE TABLE plugin_seen(session TEXT NOT NULL, day TEXT NOT NULL, plugin TEXT NOT NULL,
   PRIMARY KEY(session, day, plugin));
-CREATE TABLE plugin_version(day TEXT NOT NULL, plugin TEXT NOT NULL, version TEXT,
-  PRIMARY KEY(day, plugin));
+CREATE TABLE plugin_version(day TEXT NOT NULL, plugin TEXT NOT NULL, version TEXT);   -- all installed versions
+CREATE INDEX plugin_version_day ON plugin_version(plugin, day);
 ```
 
 - [ ] **Step 1:** Write failing tests:
@@ -365,11 +365,12 @@ CREATE TABLE plugin_version(day TEXT NOT NULL, plugin TEXT NOT NULL, version TEX
 
 **Parallel with:** 4, 8, 9, 12
 
-**Files:** `src/store/query.rs`
+**Files:** `src/store/query.rs`; `installed_plugins` in `src/logs/mod.rs`; `plugin_version` and the creation of the store in `src/store/mod.rs`
 
 - [ ] **Step 1:** Write failing tests on a store filled through `sync`: rows on `since` and `until` are included and the days next to them are not; `version_first_day` also covers days before the period; `project_names` has only projects of the loaded rows; unknown effort stays `None`; rows come sorted by day, session, agent, project and setup.
+  Two small changes in finished parts, also test first: all different installed versions of a plugin are kept per day (a plugin installed twice has two entries, equal entries count once, a second sync on the same day replaces the day), and creating the store checks inside its transaction that the file is still empty, otherwise `Error::NotAStore`.
 - [ ] **Step 2:** Run `cargo test --lib store::query`. Expected: FAIL.
-- [ ] **Step 3:** Implement `load` with one `SELECT` per field of `Data` and an `ORDER BY` in each. `plugin_versions` includes the last entry of each plugin before the period, so that an update on the first day is visible.
+- [ ] **Step 3:** Implement `load` with one `SELECT` per field of `Data` and an `ORDER BY` in each. `plugin_versions` includes all entries of each plugin on its last day before the period, so that an update on the first day is visible.
 - [ ] **Step 4:** Run the tests. Expected: PASS.
 - [ ] **Step 5:** Commit `Load a period from the store`.
 
@@ -443,14 +444,16 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
   - swapping the order of the cells within a series changes nothing
   - 20 active days: a candidate is found with a weight of at least 1, and `bounds` is `None`; 30 active days: `bounds` is `Some`
   - one series with 6 days and extreme values does not change `beats_chance` of nine series with 64 days
-  - no change and little noise: `bounds.high` is below ln 2 and `last_day` is before the last day
+  - no change and little noise: `bounds.high` is below ln 2, `first_day` is after the first day and `last_day` before the last day
+  - a share of 1 on every day has bounds of 0 and no candidate
+  - two identical series give identical findings, and the bounds of a small series equal values calculated by hand
   - an empty input, a series without cells, and a series of zeros give findings without a candidate
 - [ ] **Step 2:** Run `cargo test --lib detect::tests`. Expected: FAIL.
 - [ ] **Step 3:** Implement `analyze` after "Finding a jump" and "Ruling out a rise" in the spec:
   - minimum weight 2.5 for series with at least `FULL_DAYS` active days, otherwise 1
   - each shuffle draws one order of all days (Fisher-Yates with unbiased numbers from SplitMix64, started with `seed` plus the number of the shuffle) and applies it to every series
   - two maxima per shuffle, one over the series with at least `FULL_DAYS` days and one over the others; `beats_chance` means `(1 + shuffles with a maximum >= strength) / (1 + shuffles) <= 0.05`; ties count, so compare with a relative tolerance of 1e-9, because the same division of days in another order can differ in the last digits
-  - bounds: only splits with a weight of at least `n/9` (passed as `min_weight`), the cutoff is the smallest own maximum that at least 95% of the shuffles do not exceed, `high = max(size + cutoff·error)`, `low = min(size − cutoff·error)`, `last_day` is the last `first_after` among these splits
+  - bounds: only splits with a weight of at least `n/9` (passed as `min_weight`), the cutoff is the smallest own maximum that at least 95% of the shuffles do not exceed, `high = max(size + cutoff·error)`, `low = min(size − cutoff·error)`, `first_day` and `last_day` are the first and last `first_after` among these splits; a number without any variation gets `low = high = 0` with the days of the splits it would have; with fewer than 19 shuffles that have such a split there are no bounds
 - [ ] **Step 4:** Run the tests. Expected: PASS.
 - [ ] **Step 5:** Commit `Add the shuffle test`.
 
@@ -491,10 +494,10 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
   - a version whose first day is the first day of the whole history is no change
   - a model that goes from 10% to 36% of calls is a `Share` change, one from 10% to 34% is not; the same for effort, entry point and project, with the project's name
   - an unknown effort is compared under the name `unknown`
-  - a plugin seen on or after the first day of the range and never before is added, if the first time is within the range; one seen before and never after the last day of the range is removed, only if a later session lists plugins and the last list before the range, or one within it, still has it; a version that differs from the previous entry and has its day in the range is updated
+  - a plugin is added on the first day a list has it, if an earlier list of the project lacks it, and removed on the first day the lists of the project lack it, if an earlier one has it and no later one does. An update counts on the first day with an entry that differs from the previous one. The change is listed if that day lies in the range
   - aspects without a change are in `unchanged`
   - lists of plugins are compared only within the same project, because plugins can belong to one project: stopping work in one project or starting in another is no change
-  - plugins are in `unchanged` only if at least one project has a list on both sides, installed versions are known on both sides, and no difference is left open. Otherwise, without a proven change, they are in neither list. A difference is left open if a plugin is missing at the end but no list after the range proves that it was removed, or if a project has no list within the range and the lists before and after it differ
+  - plugins are in `unchanged` only if at least one project has a list on both sides, installed versions are known on both sides, and no difference is left open. Otherwise, without a proven change, they are in neither list. A difference is left open if the first day that shows it lies after the range, but the last list before it lies before or in the range
   - an update means that the set of installed versions of a plugin differs from the previous day with an entry; two versions installed side by side on both days are no update
   - with the same mix `same_setup` is `Size`; if the model changes completely on the day, `Inseparable`; without a change of model or effort and with too little data, `NotEnoughData`. Too little data means a weight below 1, the minimum for a jump with few days: `size_at` returns `None` then
 - [ ] **Step 2:** Run `cargo test --lib context`. Expected: FAIL.
@@ -528,7 +531,7 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
   - an unconfirmed jump shows the same lines about the same model and what changed as a confirmed one; `This shows what changed at the same time, not what caused it.` appears once, after the last jump with figures
   - unreadable entries of two versions, of an unknown version, and of a line that is not valid JSON, in the wording of the spec
   - with five unconfirmed jumps the three strongest are shown with figures, and the others follow in one line `Also not confirmed: …`
-  - numbers with different `judged_until` days are grouped by day; a one-day range is shown as `since about 13 December`
+  - numbers judged between different days are grouped by these days; a one-day range is shown as `since about 13 December`
   - days in another year than `until` include the year
   - the two explanations appear only if no rise is shown, confirmed or not, and at least one number of the four without the share is `NoLargeChange`; in other reports without a confirmed rise only the line `Prompts per active day, main session: 31 before 14 December, 58 since` appears; without a figure for one side both are left out
   - no calls at all read `No responses found between 29 September and 27 December 2026.`
@@ -555,13 +558,14 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 
 **Parallel with:** 18
 
-**Files:** `src/report/mod.rs`
+**Files:** `src/report/mod.rs`; the two days of `judged` in `src/report/text.rs` and `src/report/json.rs`
 
 **Interfaces:** Consumes `series::{build, average}`, `detect::analyze`, `verdict`, `context::changes`.
 
 - [ ] **Step 1:** Write failing tests with made-up `Data`:
   - 64 days, two projects, a new version on day 40 and 1.8 times the cache writes: the first item is `Confirmed`, `size` is within 0.15 of 1.8, `before` and `after` are the plain averages, and the version change is listed
-  - always ten items in the order of `Number::ALL`; only `Confirmed` and `NotConfirmed` have a jump, only `NoLargeChange` has `judged_until`
+  - always ten items in the order of `Number::ALL`; only `Confirmed` and `NotConfirmed` have a jump, only `NoLargeChange` has `judged`; it is shown as `from 8 October to 17 December` and in the JSON as `judged_from` and `judged_until`
+  - `SameSetup::Size` becomes a factor like `size`, and stays a difference for the share
   - `sessions` counts sessions, not conversations; `active_days` counts days with at least one response
   - `work`: prompts of the main session divided by days with a response, for the last 14 calendar days up to `until` and for the days before; `None` for a side without days
   - 5% unreadable responses change nothing, 5.1% block every verdict; `total` is readable plus unreadable; the details are sorted by count, largest first

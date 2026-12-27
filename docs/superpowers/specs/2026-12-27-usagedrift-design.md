@@ -140,11 +140,11 @@ CONFIRMED  Cache writes per call, main session: 1.8 times higher
 
   This shows what changed at the same time, not what caused it.
 
-NO RISE OF 2 TIMES OR MORE until 17 December
+NO RISE OF 2 TIMES OR MORE from 8 October to 17 December
   Main session: cache reads per call, output per call, calls per prompt
   Subagents: cache writes per call, cache reads per call, output per call
 
-NO CHANGE OF 25 POINTS OR MORE until 17 December
+NO CHANGE OF 25 POINTS OR MORE from 8 October to 17 December
   Main session, subagents: share of cache writes that last 1 hour
 
 NOT ENOUGH DATA
@@ -173,7 +173,7 @@ With several jumps, the last line appears once, after the last jump with figures
 When nothing rose:
 
 ```text
-NO RISE OF 2 TIMES OR MORE in any number until 17 December
+NO RISE OF 2 TIMES OR MORE in any number from 8 October to 17 December
 
   If your limit still runs out faster, there are two explanations left:
     more work      31 prompts per active day before 14 December, 58 since
@@ -320,14 +320,15 @@ This needs at least 30 active days, but neither two projects nor the wave check.
 1. Use only splits whose sum from step 3 is at least one ninth of the number of values. This leaves out the first and last days of the period.
 2. Take the cutoff that 95% of the shuffles of this number stay below, over these splits.
 3. For each split, add the cutoff times the standard error to the size of the jump. The largest result is the largest rise that still fits the data.
-4. If it is below 2 times, a rise of 2 times or more is ruled out until the last day of these splits. The report names that day.
+4. If it is below 2 times, a rise of 2 times or more is ruled out between the first and the last day of these splits. The report names both days, because a rise before the first one cannot be ruled out. With many projects, that can be weeks after the start.
+5. A number with the same value on every day has a size and an error of 0, so any change is ruled out. If fewer than 19 shuffles have a split from step 1, nothing is ruled out.
 
 The limit of 5% holds for each number, not for the whole report.
 
 ### What changed around the day
 
 - **Version:** used for the first time within the range.
-- **Plugins:** added, removed or updated within the range. Lists are compared within the same project only. If the logs cannot show whether plugins changed, the report names them neither as changed nor as unchanged.
+- **Plugins:** added, removed or updated within the range. A change counts on the first day a session shows it (for updates: the first run that records it), like the first use of a version. Lists are compared within the same project only. If the logs cannot show whether plugins changed, the report names them neither as changed nor as unchanged.
 - **Model, effort, entry point, project:** the share of calls differs by at least 25 percentage points before and after.
 - **Same model and effort:** the size of the jump is computed again, comparing only days with the same project, model and effort. If model or effort changed completely with the jump, the report says that the two cannot be separated.
 
