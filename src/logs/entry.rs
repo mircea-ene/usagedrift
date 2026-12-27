@@ -57,7 +57,9 @@ pub fn parse(line: &[u8]) -> Entry {
     if !may_matter(line) {
         return Entry::Other;
     }
-    let Ok(line) = serde_json::from_slice::<Line>(line) else {
+    let parsed = serde_json::from_slice::<Line>(line)
+        .or_else(|_| serde_json::from_slice(&without_lone_surrogates(line)));
+    let Ok(line) = parsed else {
         return broken(line);
     };
     match text(&line.r#type) {
@@ -101,6 +103,39 @@ fn may_matter(line: &[u8]) -> bool {
                 .iter()
                 .any(|wanted| line[start..].starts_with(wanted))
         })
+}
+
+/// Replaces escapes of half a UTF-16 pair with U+FFFD. JavaScript writes them
+/// when it cuts a text inside an emoji, but `serde_json` rejects them.
+fn without_lone_surrogates(line: &[u8]) -> Vec<u8> {
+    let mut fixed = Vec::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(&byte) = rest.first() {
+        let length = match (
+            surrogate(rest),
+            surrogate(rest.get(6..).unwrap_or_default()),
+        ) {
+            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF)) => 12,
+            (Some(_), _) => {
+                fixed.extend_from_slice(br"\ufffd");
+                rest = &rest[6..];
+                continue;
+            }
+            // Keeps `\\` together, so that its second half starts no escape.
+            _ if byte == b'\\' => rest.len().min(2),
+            _ => 1,
+        };
+        fixed.extend_from_slice(&rest[..length]);
+        rest = &rest[length..];
+    }
+    fixed
+}
+
+/// The code of a surrogate escape such as `\ud83d` at the start of `text`.
+fn surrogate(text: &[u8]) -> Option<u32> {
+    let digits = std::str::from_utf8(text.strip_prefix(br"\u")?.get(..4)?).ok()?;
+    let code = u32::from_str_radix(digits, 16).ok()?;
+    (0xD800..=0xDFFF).contains(&code).then_some(code)
 }
 
 /// A line that is not valid JSON, for example because it is cut off.
@@ -501,6 +536,44 @@ mod tests {
             field: "line".into(),
         });
         assert_eq!(parse(br#"{"type":"assistant","message":{"#), expected);
+    }
+
+    /// The line with `escapes` at the end of a string that reads `made up`.
+    fn with_escapes(line: &Value, escapes: &str) -> Vec<u8> {
+        let text = format!("made up{escapes}");
+        line.to_string().replace("made up", &text).into_bytes()
+    }
+
+    #[test]
+    fn lone_surrogates_do_not_hide_a_line() {
+        for escapes in [
+            r"\ud83d",
+            r"\udc00",
+            r"\ud83d\ud83d\ude00",
+            r"\ud83d\n",
+            r"\\\ud83d",
+        ] {
+            let response = parse(&with_escapes(&assistant(), escapes));
+            assert_eq!(response, parse_json(&assistant()), "{escapes}");
+            let prompt = parse(&with_escapes(&user(), escapes));
+            assert_eq!(prompt, parse_json(&user()), "{escapes}");
+        }
+    }
+
+    #[test]
+    fn only_lone_surrogate_escapes_are_replaced() {
+        let line = br"\ud83d\ude00 \\ud83d \u00e9 \ud83d \udc00 \u12";
+        let expected = br"\ud83d\ude00 \\ud83d \u00e9 \ufffd \ufffd \u12";
+        assert_eq!(without_lone_surrogates(line), expected);
+    }
+
+    #[test]
+    fn broken_line_with_a_lone_surrogate_is_unreadable() {
+        let line = br#"{"type":"assistant","message":{"content":"cut \ud83d"#;
+        let Entry::Bad(bad) = parse(line) else {
+            panic!("expected Bad");
+        };
+        assert_eq!(bad.field, "line");
     }
 
     #[test]
