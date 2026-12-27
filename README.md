@@ -6,17 +6,15 @@ A command-line tool that finds the day your Claude Code usage changed, and what 
 
 ## What it does
 
-Sometimes usage jumps and you cannot tell why: a new version, a plugin, the model, the effort level or simply different work. usagedrift reads the session logs on your machine and looks at five numbers, separately for your main sessions and for subagents:
+When usage jumps, the cause could be a new version, a plugin, the model, the effort level or different work. usagedrift reads the session logs on your machine and looks at five numbers, separately for your main sessions and for subagents (helper agents that Claude Code starts for side tasks):
 
 - cache writes, cache reads and output tokens per call (a call is one response from the model)
 - calls per prompt
-- the share of cache writes that last 1 hour
+- the share of cache writes that last 1 hour, not 5 minutes
 
 A cache write is the tokens that a call saves in the prompt cache, so that later calls can read them back at a lower price.
 
-For each number it finds the day of the clearest jump and lists what else changed around that day. It also says when there is not enough data for an answer, or when a large rise can be ruled out.
-
-It shows what changed at the same time, not what caused it.
+For each number it finds the day of the clearest jump and lists what else changed around that day. It shows what changed at the same time, not what caused it.
 
 ## Example
 
@@ -46,16 +44,18 @@ NO CHANGE OF 25 POINTS OR MORE from 15 October to 16 December
   Main session, subagents: share of cache writes that last 1 hour
 ```
 
-A change is "confirmed" when there are at least 60 active days (days with usage), chance is unlikely to explain the jump, at least two projects show it, and the rest of the history does not move up and down in waves of different work.
+Plugins are in neither list here because the example was made with `--logs`, which does not read the installed plugins. A normal run reads them, but can say that they did not change only for days after your first run. "Entry point" is how you used Claude Code, such as the terminal or an editor. "With the same model and effort" is the size of the jump when only days with the same model and effort level are compared.
 
-A jump that is not confirmed is shown as `NOT CONFIRMED`, with its figures and the reason.
+A change is "confirmed" when the number has at least 60 active days, chance is unlikely to explain the jump, at least two projects (repositories or folders) show it, and the number does not otherwise swing up and down for days at a time, as it can when your kind of work changes. A day is active for a number only if one project has enough use that day, at least 5 calls, so a number can have fewer active days than the header shows.
+
+Other jumps are marked `NOT CONFIRMED`. The three clearest come with figures and the reason, and the rest are named in one `Also not confirmed:` line. `NOT ENOUGH DATA` means there is no change worth showing and a large one cannot be ruled out either.
 
 ## Install
 
 You need [Rust](https://rustup.rs) 1.89 or newer and a C compiler.
 
 ```sh
-cargo install --git https://github.com/mircea-ene/usagedrift
+cargo install --locked --git https://github.com/mircea-ene/usagedrift
 ```
 
 To remove it, run `cargo uninstall usagedrift`.
@@ -77,24 +77,21 @@ To remove it, run `cargo uninstall usagedrift`.
 | `--store <FILE>` | all | `usage.db`, see [What is stored](#what-is-stored) |
 | `--version` | without a command | |
 
-Options of a command come after it: `usagedrift versions --json`. Both days of `--since` and `--until` are included. With `--logs`, the list of installed plugins is not read.
+Options of a command come after it: `usagedrift versions --json`. Both days of `--since` and `--until` are included. The exit code is 0 when the command worked, 1 when it failed, and 2 for wrong options.
 
-The exit code is 0 when the command worked, whatever the report says, 1 when it failed, and 2 for wrong options. Warnings and errors go to standard error.
+A report can name your project folders and plugins. Read it before you paste it into a public issue.
 
 ## What it cannot tell you
 
-- **The cause.** It only shows what changed at the same time.
-- **Anything without history.** A jump can be confirmed only with 60 active days, and at least two projects must show it. See [Build up history](#build-up-history).
-- **A recent jump, reliably.** In a simulation with 60 active days and a jump of 1.8 or 3 times, 65 to 78% of the jumps with 12 active days after them were confirmed, and 77 to 91% of earlier ones. Run it again some days later.
-- **A jump hidden by long phases of work.** If you spend weeks on one kind of work and then weeks on another, a real jump is rarely confirmed. The same happens when one number jumps twice in the period. Use `--since` and `--until` to look at the two jumps separately.
-- **That nothing rose at all.** "No rise of 2 times or more" holds only between the two days it names. A rise before the first day or after the second is not ruled out.
-- **Whether plugins changed, in every case.** If plugins are in neither the changed list nor the "Did not change" list, as in the example above, the logs do not prove either.
+- **A recent jump, reliably.** We tested made-up histories with 60 active days, a jump of 1.8 or 3 times and no long phases (weeks of one kind of work, then weeks of another). With 12 active days after the jump, 65 to 78% were confirmed; with an earlier jump, 77 to 91%. Run it again some days later.
+- **A jump hidden by long phases.** Then a real jump is rarely confirmed. The same happens when one number jumps twice in the period. `--since` and `--until` can separate the two, but each part needs its own 60 active days.
+- **That nothing rose at all.** "No rise of 2 times or more" means no lasting change of level between the two days it names. A rise of a few days, or one before or after those days, is not ruled out. It can also be wrong: in the tests it was said in up to 5% of the histories where a number really doubled. That holds for each number, not for the whole report.
 
-It can also be wrong. In the simulation, at most 1 in 20 reports confirmed a jump that did not happen when the work had no long phases, and up to 11% when it had. The [design](docs/superpowers/specs/2026-12-27-usagedrift-design.md) describes the method.
+"Confirmed" can be wrong too. Without long phases, at most 1 in 20 test reports confirmed a jump that did not happen, and with them up to 11%. See the [design](docs/superpowers/specs/2026-12-27-usagedrift-design.md).
 
 ## Build up history
 
-Claude Code deletes old session logs, by [default after 30 days](https://code.claude.com/docs/en/settings-reference#cleanupperioddays) (it keeps sessions from the desktop app and Cowork longer). usagedrift keeps the numbers it has already saved, so run it regularly. Your first report may not have enough days to confirm anything.
+Claude Code deletes old session logs, by [default after 30 days](https://code.claude.com/docs/en/settings-reference#cleanupperioddays) (it keeps sessions from the desktop app and Cowork longer). usagedrift keeps what it has saved, so run it regularly. A first report from 30 days of logs cannot confirm anything. Later, if the last 90 days hold fewer than 60 active days, start earlier with `--since`.
 
 A [Claude Code hook](https://code.claude.com/docs/en/hooks) can save the numbers for you each time you start a session. Add this to `~/.claude/settings.json`. If the file already has settings or hooks, merge it into them:
 
@@ -107,7 +104,7 @@ A [Claude Code hook](https://code.claude.com/docs/en/hooks) can save the numbers
         "hooks": [
           {
             "type": "command",
-            "command": "usagedrift sync",
+            "command": "/full/path/to/usagedrift sync",
             "async": true
           }
         ]
@@ -117,7 +114,9 @@ A [Claude Code hook](https://code.claude.com/docs/en/hooks) can save the numbers
 }
 ```
 
-With `async`, the hook runs in the background and your session does not wait for it. You do not see its errors, so run `usagedrift sync` yourself once to check that it works. If Claude Code cannot find the command, use the full path to the program. In `claude -p` runs, Claude Code can stop the hook before it finishes; the next run saves what is missing.
+Replace `/full/path/to/usagedrift` with what `command -v usagedrift` prints (in PowerShell, `(Get-Command usagedrift).Source`, written with `/`). The hook can have another `PATH` than your terminal and hides its errors. If the path has spaces, put `\"` before and after it.
+
+Your session does not wait for the hook. In `claude -p` runs, Claude Code can stop it before it finishes; the next run saves what is missing.
 
 ## What is stored
 
@@ -131,11 +130,11 @@ usagedrift never uses the network. It keeps one file:
 
 The file holds totals of calls, prompts and tokens with their day, session and subagent ids, version, model, effort level, entry point and project. A project is stored as its folder name and a hash of its path. The file also holds plugin names and versions, and counts of unreadable entries. It holds no prompts, answers, file contents or full paths.
 
-To delete it, remove the `usagedrift` folder that contains it. History from logs that Claude Code has already deleted is then gone.
+To delete it, remove its `usagedrift` folder. History from deleted logs is then gone.
 
 ## Unreadable entries
 
-The log format of Claude Code is not public and can change with any version. usagedrift skips what it cannot read and the next report warns you:
+Claude Code can change its log format with any version. usagedrift skips what it cannot read and warns you:
 
 ```text
 warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
