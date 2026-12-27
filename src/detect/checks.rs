@@ -73,8 +73,10 @@ pub(super) fn wave(p: &Prepared, best: Option<&Split>) -> Option<f64> {
 }
 
 /// `own` is the wave value of the tested number, `all` has those of all numbers.
-pub(super) fn steady(own: f64, all: &[f64], active_days: usize) -> bool {
-    own < 0.8 / (active_days as f64).sqrt() && average((all.len(), all.iter().sum())) < 0.0
+/// A number that has none does not move in waves and is not in `all`.
+pub(super) fn steady(own: Option<f64>, all: &[f64], active_days: usize) -> bool {
+    own.is_none_or(|own| own < 0.8 / (active_days as f64).sqrt())
+        && (all.is_empty() || average((all.len(), all.iter().sum())) < 0.0)
 }
 
 /// First and last day whose split fits almost as well as the best one.
@@ -281,11 +283,18 @@ mod tests {
 
     #[test]
     fn steady_needs_a_low_own_value_and_a_negative_average() {
-        assert!(steady(0.09, &[-0.1, 0.05], 64));
-        assert!(!steady(0.11, &[-0.1, 0.05], 64));
-        assert!(!steady(0.1, &[-0.1, 0.05], 64));
-        assert!(!steady(0.09, &[-0.1, 0.1], 64));
-        assert!(!steady(-0.2, &[-0.2, 0.3], 64));
+        assert!(steady(Some(0.09), &[-0.1, 0.05], 64));
+        assert!(!steady(Some(0.11), &[-0.1, 0.05], 64));
+        assert!(!steady(Some(0.1), &[-0.1, 0.05], 64));
+        assert!(!steady(Some(0.09), &[-0.1, 0.1], 64));
+        assert!(!steady(Some(-0.2), &[-0.2, 0.3], 64));
+    }
+
+    #[test]
+    fn steady_passes_what_has_no_value() {
+        assert!(steady(None, &[], 64));
+        assert!(steady(None, &[-0.1], 64));
+        assert!(!steady(None, &[0.1], 64));
     }
 
     #[test]

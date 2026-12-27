@@ -3,10 +3,17 @@
 mod checks;
 mod fit;
 
+use rayon::prelude::*;
+
+use fit::{Prepared, Split};
+
 pub use fit::size_at;
 
 /// The number of active days needed to confirm a jump.
 pub const FULL_DAYS: usize = 60;
+
+/// The number of active days needed to rule out a change.
+const BOUNDS_DAYS: usize = 30;
 
 /// One value of one number.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,7 +72,448 @@ pub struct Finding {
     pub bounds: Option<Bounds>,
 }
 
+/// The strongest splits of one series in one order of the days.
+struct Maxima {
+    /// Over all splits that can be a candidate.
+    any: Option<f64>,
+    /// Over the splits that are used for the bounds.
+    central: Option<f64>,
+}
+
 /// One finding per series, in the same order.
 pub fn analyze(input: &Input, settings: &Settings) -> Vec<Finding> {
-    todo!()
+    let all: Vec<Prepared> = input.series.iter().map(|s| fit::prepare(s)).collect();
+    // By shuffle, then by series.
+    let shuffles: Vec<Vec<Maxima>> = (0..settings.shuffles as u64)
+        .into_par_iter()
+        .map(|number| {
+            let order = shuffled_days(input.days, settings.seed.wrapping_add(number));
+            all.iter().map(|p| maxima(p, &order)).collect()
+        })
+        .collect();
+    let chance_full = strongest_by_chance(&all, &shuffles, true);
+    let chance_short = strongest_by_chance(&all, &shuffles, false);
+
+    let order: Vec<usize> = (0..input.days).collect();
+    let splits: Vec<Vec<Split>> = all
+        .iter()
+        .map(|p| fit::splits(p, &order, min_weight(p)))
+        .collect();
+    let best: Vec<Option<&Split>> = splits
+        .iter()
+        .map(|s| s.iter().max_by(|a, b| a.strength.total_cmp(&b.strength)))
+        .collect();
+    let waves: Vec<Option<f64>> = all
+        .iter()
+        .zip(&best)
+        .map(|(p, best)| checks::wave(p, *best))
+        .collect();
+    let known_waves: Vec<f64> = waves.iter().flatten().copied().collect();
+
+    all.iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let active_days = fit::active_days(p);
+            let chance = if is_full(p) {
+                &chance_full
+            } else {
+                &chance_short
+            };
+            let candidate = best[i].map(|best| Candidate {
+                first_after: best.first_after,
+                range: checks::range(&splits[i], best, p.cells.len()),
+                size: best.size,
+                strength: best.strength,
+                beats_chance: beats_chance(best.strength, chance),
+                two_groups: checks::two_groups(p, best),
+                steady: checks::steady(waves[i], &known_waves, active_days),
+            });
+            let bounds = if active_days >= BOUNDS_DAYS {
+                let central = shuffles.iter().filter_map(|s| s[i].central).collect();
+                cutoff(central).and_then(|cutoff| bounds(p, &order, cutoff))
+            } else {
+                None
+            };
+            Finding {
+                active_days,
+                candidate,
+                bounds,
+            }
+        })
+        .collect()
+}
+
+fn is_full(p: &Prepared) -> bool {
+    fit::active_days(p) >= FULL_DAYS
+}
+
+/// Equals 5 days before and 5 after in one group. A short history cannot be
+/// confirmed, so there 2 and 2 are enough to show something.
+fn min_weight(p: &Prepared) -> f64 {
+    if is_full(p) { 2.5 } else { 1.0 }
+}
+
+/// All splits but those near the first and the last day.
+fn central_splits(p: &Prepared, order: &[usize]) -> Vec<Split> {
+    fit::splits(p, order, p.cells.len() as f64 / 9.0)
+}
+
+fn maxima(p: &Prepared, order: &[usize]) -> Maxima {
+    let strongest = |splits: Vec<Split>| splits.iter().map(|s| s.strength).reduce(f64::max);
+    Maxima {
+        any: strongest(fit::splits(p, order, min_weight(p))),
+        central: strongest(central_splits(p, order)),
+    }
+}
+
+/// The strongest split of each shuffle, over the full or the short series.
+/// They are kept apart, because a few days can produce extreme values.
+fn strongest_by_chance(all: &[Prepared], shuffles: &[Vec<Maxima>], full: bool) -> Vec<f64> {
+    shuffles
+        .iter()
+        .map(|by_series| {
+            all.iter()
+                .zip(by_series)
+                .filter(|(p, _)| is_full(p) == full)
+                .filter_map(|(_, maxima)| maxima.any)
+                .fold(0.0, f64::max)
+        })
+        .collect()
+}
+
+/// At most 5% of all orders, with the real one, have a split this strong.
+fn beats_chance(strength: f64, chance: &[f64]) -> bool {
+    // The same division of the days in another order can differ in the last digits.
+    let tie = strength * (1.0 - 1e-9);
+    let as_strong = chance.iter().filter(|&&c| c >= tie).count();
+    20 * (1 + as_strong) <= 1 + chance.len()
+}
+
+/// The smallest value that at least 95% of the values do not exceed.
+fn cutoff(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_unstable_by(f64::total_cmp);
+    let count = (values.len() * 95).div_ceil(100);
+    values.get(count.checked_sub(1)?).copied()
+}
+
+/// `None` if nothing can be ruled out.
+fn bounds(p: &Prepared, order: &[usize], cutoff: f64) -> Option<Bounds> {
+    let splits = central_splits(p, order);
+    let last_day = splits.last()?.first_after;
+    // Infinite if many orders fit without any rest. Times an error of 0, that
+    // is not a number.
+    if cutoff.is_infinite() {
+        return None;
+    }
+    let high = splits.iter().map(|s| s.size + cutoff * s.error);
+    let low = splits.iter().map(|s| s.size - cutoff * s.error);
+    Some(Bounds {
+        low: low.fold(f64::INFINITY, f64::min),
+        high: high.fold(f64::NEG_INFINITY, f64::max),
+        last_day,
+    })
+}
+
+/// The new position of each day (Fisher-Yates).
+fn shuffled_days(days: usize, seed: u64) -> Vec<usize> {
+    let mut random = SplitMix64(seed);
+    let mut order: Vec<usize> = (0..days).collect();
+    for last in (1..days).rev() {
+        order.swap(last, random.up_to(last));
+    }
+    order
+}
+
+/// Public domain generator by Sebastiano Vigna, <https://prng.di.unimi.it/splitmix.c>.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A number from 0 to `max`, all equally likely.
+    fn up_to(&mut self, max: usize) -> usize {
+        let count = max as u64 + 1;
+        // The highest numbers would make some results more likely than others.
+        let limit = u64::MAX - u64::MAX % count;
+        loop {
+            let number = self.next();
+            if number < limit {
+                return (number % count) as usize;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::LN_2;
+
+    use super::*;
+
+    const LN_1_8: f64 = 0.587_786_664_902_119;
+
+    /// Small noise that switches its sign every day.
+    fn alternating(day: usize) -> f64 {
+        if day.is_multiple_of(2) { 0.05 } else { -0.05 }
+    }
+
+    /// Two groups that share one value per day, apart from their level.
+    fn two_groups(days: usize, y: impl Fn(usize) -> f64) -> Vec<Cell> {
+        (0..days)
+            .flat_map(|day| {
+                [0, 1].map(|group| Cell {
+                    day,
+                    group,
+                    y: 3.0 * group as f64 + y(day),
+                })
+            })
+            .collect()
+    }
+
+    /// One group with these values on the first days.
+    fn one_group(values: &[f64]) -> Vec<Cell> {
+        let cell = |(day, &y)| Cell { day, group: 0, y };
+        values.iter().enumerate().map(cell).collect()
+    }
+
+    fn jump_on_day_40(day: usize) -> f64 {
+        alternating(day) + if day >= 40 { LN_1_8 } else { 0.0 }
+    }
+
+    /// Series on 64 days. Only the first one jumps.
+    fn one_jump(series: usize) -> Input {
+        let mut all = vec![two_groups(64, alternating); series];
+        all[0] = two_groups(64, jump_on_day_40);
+        Input {
+            days: 64,
+            series: all,
+        }
+    }
+
+    fn analyze_one(days: usize, cells: Vec<Cell>) -> Finding {
+        let input = Input {
+            days,
+            series: vec![cells],
+        };
+        analyze(&input, &Settings::default())[0]
+    }
+
+    #[test]
+    fn a_jump_in_one_of_ten_series_passes_every_check() {
+        let findings = analyze(&one_jump(10), &Settings::default());
+        assert_eq!(findings.len(), 10);
+        assert_eq!(findings[0].active_days, 64);
+        let jump = findings[0].candidate.unwrap();
+        assert!(jump.beats_chance && jump.two_groups && jump.steady);
+        assert!((jump.size - LN_1_8).abs() < 0.1, "{}", jump.size);
+        assert!((jump.range.0..=jump.range.1).contains(&40));
+        for other in &findings[1..] {
+            assert!(!other.candidate.unwrap().beats_chance);
+        }
+    }
+
+    #[test]
+    fn a_jump_without_noise_passes_every_check() {
+        let share = |day| if day < 32 { 1.0 } else { 0.0 };
+        let cells = two_groups(64, share)
+            .into_iter()
+            .map(|c| Cell {
+                y: share(c.day),
+                ..c
+            })
+            .collect();
+        let jump = analyze_one(64, cells).candidate.unwrap();
+        assert!(jump.beats_chance && jump.two_groups && jump.steady);
+        assert_eq!((jump.first_after, jump.range), (32, (32, 32)));
+        assert_eq!(jump.size, -1.0);
+        assert!(jump.strength.is_infinite());
+    }
+
+    #[test]
+    fn the_same_input_gives_the_same_findings() {
+        let input = one_jump(3);
+        let on_threads = |count| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(count)
+                .build()
+                .unwrap()
+                .install(|| analyze(&input, &Settings::default()))
+        };
+        let findings = on_threads(1);
+        assert_eq!(on_threads(1), findings);
+        assert_eq!(on_threads(4), findings);
+    }
+
+    #[test]
+    fn the_order_of_the_cells_does_not_matter() {
+        let input = one_jump(3);
+        let mut reversed = input.clone();
+        reversed.series.iter_mut().for_each(|cells| cells.reverse());
+        let settings = Settings::default();
+        assert_eq!(analyze(&reversed, &settings), analyze(&input, &settings));
+    }
+
+    #[test]
+    fn few_days_give_a_candidate_but_no_bounds() {
+        // Two days before the jump weigh 1.8 in one group, less than the 2.5
+        // that a longer history needs.
+        let finding = analyze_one(
+            20,
+            one_group(&std::array::from_fn::<_, 20, _>(|day| {
+                alternating(day) + if day >= 2 { 1.0 } else { 0.0 }
+            })),
+        );
+        assert_eq!(finding.active_days, 20);
+        assert_eq!(finding.candidate.unwrap().first_after, 2);
+        assert_eq!(finding.bounds, None);
+
+        assert_eq!(analyze_one(29, two_groups(29, alternating)).bounds, None);
+        assert!(
+            analyze_one(30, two_groups(30, alternating))
+                .bounds
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_full_history_needs_more_days_on_both_sides() {
+        let early_jump = |day| alternating(day) + if day >= 2 { 1.0 } else { 0.0 };
+        let first_after = |days| {
+            let values: Vec<f64> = (0..days).map(early_jump).collect();
+            let candidate = analyze_one(days, one_group(&values)).candidate;
+            candidate.unwrap().first_after
+        };
+        assert_eq!(first_after(59), 2);
+        assert!(first_after(60) >= 3);
+    }
+
+    #[test]
+    fn a_short_series_does_not_hide_jumps_in_the_others() {
+        let mut input = one_jump(9);
+        let flags = |input: &Input| -> Vec<bool> {
+            analyze(input, &Settings::default())[..9]
+                .iter()
+                .map(|f| f.candidate.unwrap().beats_chance)
+                .collect()
+        };
+        let alone = flags(&input);
+        assert!(alone[0]);
+        input
+            .series
+            .push(one_group(&[0.0, 0.0, 0.0, 900.0, 900.0, 900.0]));
+        assert_eq!(flags(&input), alone);
+    }
+
+    #[test]
+    fn equal_divisions_of_the_days_count_as_ties() {
+        // 2 of the 20 ways to divide six days are the one found, so chance
+        // gives a jump as strong in 10% of the shuffles.
+        for values in [
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            [0.1, 0.23, 0.37, 1.13, 1.29, 1.31],
+        ] {
+            let jump = analyze_one(6, one_group(&values)).candidate.unwrap();
+            assert_eq!(jump.first_after, 3);
+            assert!(!jump.beats_chance, "{values:?}");
+        }
+        // Here it is 2 of 70.
+        let eight = one_group(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        assert!(analyze_one(8, eight).candidate.unwrap().beats_chance);
+    }
+
+    #[test]
+    fn little_noise_rules_out_a_doubling() {
+        let bounds = analyze_one(64, two_groups(64, alternating)).bounds.unwrap();
+        assert!(bounds.high > 0.0 && bounds.high < LN_2, "{bounds:?}");
+        assert!(bounds.low < 0.0 && bounds.low > -LN_2, "{bounds:?}");
+        // 128 / 9 = 14.2, and 9 days at the end of both groups weigh 15.5.
+        assert_eq!(bounds.last_day, 55);
+    }
+
+    #[test]
+    fn a_doubling_is_not_ruled_out_if_there_is_one() {
+        let doubled = |day| alternating(day) + if day >= 40 { LN_2 } else { 0.0 };
+        let bounds = analyze_one(64, two_groups(64, doubled)).bounds.unwrap();
+        assert!(bounds.high >= LN_2, "{bounds:?}");
+    }
+
+    #[test]
+    fn nothing_to_find_gives_no_candidate() {
+        let settings = Settings::default();
+        let empty = Input {
+            days: 0,
+            series: Vec::new(),
+        };
+        assert_eq!(analyze(&empty, &settings), []);
+
+        let input = Input {
+            days: 64,
+            series: vec![Vec::new(), one_group(&[0.0; 64])],
+        };
+        let nothing = |active_days| Finding {
+            active_days,
+            candidate: None,
+            bounds: None,
+        };
+        assert_eq!(analyze(&input, &settings), [nothing(0), nothing(64)]);
+    }
+
+    #[test]
+    fn without_shuffles_nothing_is_certain() {
+        let settings = Settings {
+            shuffles: 0,
+            seed: 1,
+        };
+        let finding = analyze(&one_jump(1), &settings)[0];
+        assert!(!finding.candidate.unwrap().beats_chance);
+        assert_eq!(finding.bounds, None);
+    }
+    #[test]
+    fn the_cutoff_is_not_exceeded_by_95_percent() {
+        let up_to = |last: usize| (1..=last).rev().map(|v| v as f64).collect();
+        assert_eq!(cutoff(up_to(1999)), Some(1900.0));
+        assert_eq!(cutoff(up_to(20)), Some(19.0));
+        assert_eq!(cutoff(up_to(1)), Some(1.0));
+        assert_eq!(cutoff(Vec::new()), None);
+    }
+
+    #[test]
+    fn at_most_5_percent_may_be_as_strong() {
+        let as_strong = |count: usize| {
+            let mut chance = vec![1.0; 1999];
+            chance[..count].fill(2.0);
+            chance
+        };
+        assert!(beats_chance(2.0, &as_strong(99)));
+        assert!(!beats_chance(2.0, &as_strong(100)));
+        assert!(!beats_chance(2.0 + 1e-12, &as_strong(100)));
+        assert!(beats_chance(2.0 + 1e-6, &as_strong(100)));
+        assert!(!beats_chance(f64::INFINITY, &[f64::INFINITY; 1999]));
+    }
+
+    #[test]
+    fn random_numbers_equal_the_reference() {
+        let mut random = SplitMix64(1_234_567);
+        assert_eq!(random.next(), 6_457_827_717_110_365_317);
+        assert_eq!(random.next(), 3_203_168_211_198_807_973);
+    }
+
+    #[test]
+    fn every_order_is_equally_likely() {
+        let mut counts = std::collections::BTreeMap::new();
+        for seed in 0..60_000 {
+            *counts.entry(shuffled_days(3, seed)).or_insert(0) += 1;
+        }
+        assert_eq!(counts.len(), 6);
+        for (order, count) in counts {
+            // 10,000 each, with a standard deviation of 91.
+            assert!((9_600..=10_400).contains(&count), "{order:?}: {count}");
+        }
+    }
 }
