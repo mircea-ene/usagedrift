@@ -190,6 +190,17 @@ NOT CONFIRMED  Cache writes per call, main session: 1.8 times higher
 
 With several jumps, the last line appears once, after the last jump with figures.
 
+Each number is ruled out between its own days. If the numbers under one heading do not share the same days, the days stand below it:
+
+```text
+NO RISE OF 2 TIMES OR MORE in any project with at least 15 active days
+  From 21 October to 27 November
+    Main session: output per call
+    Subagents: output per call
+  From 21 October to 10 December
+    Main session: cache writes per call, calls per prompt
+```
+
 A switch to a version that was used before is marked, and values that the logs do not contain get a line of their own:
 
 ```text
@@ -217,7 +228,7 @@ NO RISE OF 2 TIMES OR MORE in any number over all projects together, from
 
 The three explanations appear only if the report shows no rise, confirmed or not, and rules out a rise of 2 times, at least over all projects together, for every number that has data, apart from the share of 1-hour cache writes. Work in other projects is one of them because a jump is measured within each project. In all other reports without a confirmed rise, one line shows the amount of work without explaining it: `Prompts per active day, main session: 31 before 14 December, 58 since`.
 
-For the 1-hour share, the line below the weaker statement is "One project alone can still have changed." If all calls of the period belong to one project, there is only one level, and the headings are shorter: `NO RISE OF 2 TIMES OR MORE from 8 October to 17 December`.
+For the 1-hour share, the line below the weaker statement is "One project alone can still have changed." If all calls of the period belong to one project, there is only one level, and the headings are shorter: `NO RISE OF 2 TIMES OR MORE from 8 October to 17 December`. There are then only two explanations, because work in other projects is none.
 
 A text such as "your tokens did not change, so the cause is not on this machine" would be wrong when someone simply works more, so the report shows the amount of work next to it.
 
@@ -365,7 +376,7 @@ These steps look at one common jump for all projects, which hides a rise in only
 6. Use the splits whose weight in this project is at least one ninth of its days, and take the cutoff that 95% of the shuffles stay below, over these splits. The largest rise that fits a split is its size plus the cutoff times its standard error.
 7. The middle of the project is made of the splits with a weight of at least one fifth of its days. Every one of them must rule out a rise of 2 times or more.
 8. From the middle, the period of the project grows day by day in both directions, over the splits of step 6, and stops before the first one that does not rule it out.
-9. If every tested project passes, the strong statement applies: "in any project with at least 15 active days". The report names the days that lie in the period of step 4 and in the periods of all tested projects. If a project fails, if no day is left, or if a project with fewer than 15 active days has at least 20% of the values, the weaker statement stays: "over all projects together".
+9. If every tested project passes, the strong statement applies: "in any project with at least 15 active days". The report names the days that lie in the period of step 4 and in the periods of all tested projects. If a project fails, if no project has 15 active days, if no day is left, or if a project with fewer than 15 active days has at least 20% of the values, the weaker statement stays: "over all projects together".
 
 A rise in only one project that has fewer than 15 active days and less than 20% of the values can be missed, also with the strong statement, which therefore names the 15 days. For the 1-hour share, the same steps apply to a change of 25 points in both directions.
 
