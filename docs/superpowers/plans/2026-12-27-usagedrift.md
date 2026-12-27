@@ -49,8 +49,9 @@ JSON of the report. Every key is always present:
       "since": "2026-12-13", "range": ["2026-12-11", "2026-12-15"],
       "unit": "times", "size": 1.8, "before": 7400.0, "after": 13300.0,
       "same_setup": {"status": "size", "size": 1.7},
-      "changes": [{"kind": "version", "from": ["2.1.337"], "to": ["2.1.346"]}],
-      "unchanged": ["model", "effort", "plugins", "entry_point", "projects"]
+      "changes": [{"kind": "version", "from": ["2.1.337"], "to": ["2.1.346"], "used_before": false}],
+      "unchanged": ["model", "effort", "plugins", "projects"],
+      "unknown": [{"aspect": "entry_point", "before": 0.4, "after": 1.0}]
     }
   }],
   "work": {"since": "2026-12-14", "prompts_per_day_before": 31.0, "prompts_per_day_after": 58.0},
@@ -65,8 +66,9 @@ JSON of the report. Every key is always present:
 - `role`: `main`, `subagent`. `metric`: `cache_writes_per_call`, `cache_reads_per_call`, `output_per_call`, `calls_per_prompt`, `hour_share`. Always ten entries in this order, main session first.
 - `status`: `confirmed`, `not_confirmed`, `no_large_change`, `not_enough_data`. `reasons`: `few_days`, `chance`, `one_project`, `waves`, `unreadable`.
 - `unit`: `times` (a drop is below 1) or `share` (difference between -1 and 1, for `hour_share`).
-- `same_setup.status`: `size`, `inseparable`, `not_enough_data`; `size` is `null` for the last two.
-- `changes[].kind`: `version` (`from`, `to`), `plugin_added`, `plugin_removed` (`name`), `plugin_updated` (`name`, `from`, `to`), `share` (`aspect`, `name`, `before`, `after`). `aspect` and `unchanged` use `version`, `model`, `effort`, `plugins`, `entry_point`, `projects`.
+- `same_setup.status`: `size`, `inseparable`, `unknown_effort`, `not_enough_data`; `size` is `null` for all but the first.
+- `unknown`: `effort` and `entry_point` if at least 25% of the calls `before` or `after` have no value, with these shares. Can be empty.
+- `changes[].kind`: `version` (`from`, `to`, `used_before`: a switch to a version used before), `plugin_added`, `plugin_removed` (`name`), `plugin_updated` (`name`, `from`, `to`), `share` (`aspect`, `name`, `before`, `after`). `aspect` and `unchanged` use `version`, `model`, `effort`, `plugins`, `entry_point`, `projects`.
 - `jump`, `work`, `judged_from`, `judged_until` can be `null`. `warnings` can be empty.
 
 JSON of `versions`: `{"schema": 1, "period": {...}, "versions": [{"role", "version", "sessions", "calls", "cache_reads_per_call", "cache_writes_per_call", "output_per_call", "hour_share"}]}`, sorted by role, then by the first day each version was used. `hour_share` is `null` without cache writes.
@@ -650,6 +652,56 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 
 ---
 
+### Task 23: Claim only what the data shows
+
+**Parallel with:** none
+
+**Files:** `src/detect/mod.rs`, `src/context.rs`, `src/context/plugins.rs`, `src/report/mod.rs`, `src/report/text.rs`, `src/report/json.rs`, `tests/support/mod.rs`, `tests/statistics.rs`, `tests/cli.rs`, `README.md`
+
+**Interfaces:** changes these public parts:
+
+```rust
+// context.rs
+pub enum Change { Version { from: Vec<String>, to: Vec<String>, used_before: bool }, /* others as before */ }
+pub enum SameSetup { Size(f64), Inseparable, UnknownEffort, NotEnoughData }
+pub struct Unknown { pub aspect: Aspect, pub before: f64, pub after: f64 }   // shares of calls without a value
+pub struct Changes { /* as before */ pub unknown: Vec<Unknown> }
+// report/mod.rs
+pub struct Jump { /* as before */ pub unknown: Vec<Unknown> }
+```
+
+JSON: `changes[]` of kind `version` always has `used_before`. `jump.unknown` is always there and can be empty: `[{"aspect": "effort", "before": 0.4, "after": 1.0}]`, with `aspect` `effort` or `entry_point`. `same_setup.status` can be `unknown_effort`, with `size` `null`.
+
+- [ ] **Step 1: Window for versions and plugins.** It starts on the day after the number's last active day before the range, and ends with the range. An active day of a number is a day with a value in its series. Failing tests: the last active day is a Friday, the version is first used on Saturday with 3 calls, the range is Monday to Monday: the version is listed; the same for a plugin update that a run on Saturday recorded; a first use on that Friday is not listed.
+- [ ] **Step 2: Switch to a version used before.** If no version is first used in the window, compare the share of calls of each version in the role of the number: on the last active day before the range, and on the days from the day of the jump to the end of the range. If at least one share rose by 25 points or more, the change is `Version { from, to, used_before: true }`: `to` holds the versions that rose by 25 points or more, `from` those that fell. If no share differs by 25 points or more, the version is unchanged. Otherwise it is in neither list. Failing tests: a downgrade; subagents that switch on the day of the jump to a version the main session used weeks before; exactly 25 points; one version replaced by several with less than 25 points each (neither list); regular updates long before and after the jump with the same version around it (unchanged).
+- [ ] **Step 3: Unknown effort and entry point.** If 25% or more of the calls before or after the jump have no value, the aspect is only in `unknown`. `same_setup`: a size is still computed, with "no value" as a group of its own. If there is none and the models before and after overlap, but the setups do not, and the effort is in `unknown`, the result is `UnknownEffort`. Completely different models stay `Inseparable`. Failing tests: unknown on both sides; logged only from the day of the jump on; 24% and 25%.
+- [ ] **Step 4: Texts.**
+
+```text
+  With the same model and, where known, the same effort: 1.7 times
+
+  Changed around that day:
+    version   2.1.346 to 2.1.337 (used before)
+  Did not change: model, plugins, projects
+  Unknown: effort (no value for 40% of calls before, 100% after)
+```
+
+The first line replaces "With the same model and effort" only if the effort is in `unknown`. For `UnknownEffort`: "The effort level is unknown for many calls, so its effect cannot be separated." "Nothing else in the logs changed around that day." appears only if every aspect is in "Did not change". If an aspect is unknown or in neither list, the line is left out.
+
+- [ ] **Step 5: Three explanations.** They appear only if the report shows no rise, confirmed or not, and a rise of 2 times is ruled out for every number that has data, apart from the share of 1-hour cache writes, and for at least one. A number without any active day has no data.
+
+```text
+  If your limit still runs out faster, there are three explanations left:
+    more work      31 prompts per active day before 14 December, 58 since
+    other projects work may have moved to projects that use more per call
+    not in these logs, such as another device or how the server counts
+```
+
+Failing tests: one number under NOT ENOUGH DATA gives the neutral line; a number without data does not matter.
+- [ ] **Step 6: "No rise" only over tested days.** `bounds` returns `None` unless every active day of the series between the first and the last day with a central split has a central split too. Failing test: 60 days, one value per day, all work moves from project 0 to project 1 on day 30 and the number triples that day: no bounds. In `tests/statistics.rs`, add such a move, with a doubling on the same day, as a case of `a_doubling_is_rarely_ruled_out`, with its limit of 8%. No limit changes.
+- [ ] **Step 7:** Update the README where it describes these lines, and the end-to-end tests. Run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`. Report the measured statistics.
+- [ ] **Step 8:** Commit in sensible steps.
+
 ## Order
 
 | Round | Tasks |
@@ -661,5 +713,6 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 | 5 | 16, 18 |
 | 6 | 17 |
 | 7 | 19, 20, 21 |
+| 8 | 23 |
 
-A task may start as soon as everything it uses is merged. After Task 21 comes the final review of the whole branch by three reviewers at the same time (simplicity, bugs, conventions), then the local check on real logs.
+A task may start as soon as everything it uses is merged. After Task 21 comes the final review of the whole branch by three reviewers at the same time (simplicity, bugs, conventions). Task 22 fixed its findings and has no section here. Task 23 follows from four findings that changed the design. Where an earlier task says something else, Task 23 applies. The local check on real logs comes last.

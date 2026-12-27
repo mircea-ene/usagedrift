@@ -172,17 +172,29 @@ NOT CONFIRMED  Cache writes per call, main session: 1.8 times higher
 
 With several jumps, the last line appears once, after the last jump with figures.
 
+A switch to a version that was used before is marked, and values that the logs do not contain get a line of their own:
+
+```text
+  With the same model and, where known, the same effort: 1.7 times
+
+  Changed around that day:
+    version   2.1.346 to 2.1.337 (used before)
+  Did not change: model, plugins, projects
+  Unknown: effort (no value for 40% of calls before, 100% after)
+```
+
 When nothing rose:
 
 ```text
 NO RISE OF 2 TIMES OR MORE in any number from 8 October to 17 December
 
-  If your limit still runs out faster, there are two explanations left:
+  If your limit still runs out faster, there are three explanations left:
     more work      31 prompts per active day before 14 December, 58 since
+    other projects work may have moved to projects that use more per call
     not in these logs, such as another device or how the server counts
 ```
 
-The two explanations appear only if the report shows no rise, confirmed or not, and rules out a rise of 2 times for at least one number. In all other reports without a confirmed rise, one line shows the amount of work without explaining it: `Prompts per active day, main session: 31 before 14 December, 58 since`.
+The three explanations appear only if the report shows no rise, confirmed or not, and rules out a rise of 2 times for every number that has data, apart from the share of 1-hour cache writes. Work in other projects is one of them because a jump is measured within each project. In all other reports without a confirmed rise, one line shows the amount of work without explaining it: `Prompts per active day, main session: 31 before 14 December, 58 since`.
 
 A text such as "your tokens did not change, so the cause is not on this machine" would be wrong when someone simply works more, so the report shows the amount of work next to it.
 
@@ -322,19 +334,21 @@ This needs at least 30 active days, but neither two projects nor the wave check.
 1. Use only splits whose sum from step 3 is at least one ninth of the number of values. This leaves out the first and last days of the period.
 2. Take the cutoff that 95% of the shuffles of this number stay below, over these splits.
 3. For each split, add the cutoff times the standard error to the size of the jump. The largest result is the largest rise that still fits the data.
-4. If it is below 2 times, a rise of 2 times or more is ruled out between the first and the last day of these splits. The report names both days, because a rise before the first one cannot be ruled out. With many projects, that can be weeks after the start.
+4. If it is below 2 times, a rise of 2 times or more is ruled out between the first and the last day of these splits, but only if every active day of the number between the two has such a split. A day can lack one when the work moves from one project to another, because no project then has enough days on both sides, and a rise on that day would not be seen. The number then counts as "not enough data". The report names both days, because a rise before the first one cannot be ruled out. With many projects, that can be weeks after the start.
 5. A number with the same value on every day has a size and an error of 0, so any change is ruled out. If fewer than 19 shuffles have a split from step 1, nothing is ruled out.
 
 The limit of 5% holds for each number, not for the whole report.
 
 ### What changed around the day
 
-- **Version:** used for the first time within the range. Versions from the first day of the history never count as a change, because they may be older than the history.
-- **Plugins:** added, removed or updated within the range. A change counts on the first day a session shows it (for updates: the first run that records it), like the first use of a version. Lists are compared within the same project only. If the logs cannot show whether plugins changed, the report names them neither as changed nor as unchanged.
+- **Window:** for versions and plugins, it starts on the day after the number's last active day before the range, and ends with the range. A change on a quiet day just before the jump is therefore seen.
+- **Version:** used for the first time within the window. If there is none, the shares of calls per version in the same role (main session or subagents) are compared: those on the last active day before the range with those from the day of the jump to the end of the range. A version that rises by at least 25 percentage points is a switch to a version used before, such as a downgrade. The version "did not change" only if no share differs by 25 points; otherwise the report names it neither as changed nor as unchanged. The whole time before and after is not compared, because it would always differ with regular updates. Versions from the first day of the history never count as a change, because they may be older than the history.
+- **Plugins:** added, removed or updated within the window. A change counts on the first day a session shows it (for updates: the first run that records it), like the first use of a version. Lists are compared within the same project only. If the logs cannot show whether plugins changed, the report names them neither as changed nor as unchanged.
 - **Model, effort, entry point, project:** the share of calls differs by at least 25 percentage points before and after.
-- **Same model and effort:** the size of the jump is computed again, comparing only days with the same project, model and effort. If model or effort changed completely with the jump, the report says that the two cannot be separated.
+- **Unknown effort or entry point:** if at least 25% of the calls before or after the jump have no value, the report says so and names the aspect neither as changed nor as unchanged. Otherwise, a change could be reported when only the logging began.
+- **Same model and effort:** the size of the jump is computed again, comparing only days with the same project, model and effort. If model or effort changed completely with the jump, the report says that the two cannot be separated. Calls without an effort level form a group of their own. If the effort is unknown as above, the text says "where known", or that its effect cannot be separated.
 
-If nothing is found, the report says so. It does not guess.
+If every aspect was checked and none changed, the report says so. It does not guess.
 
 ## Quality
 
