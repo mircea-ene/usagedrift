@@ -184,10 +184,13 @@ fn save(connection: &mut Connection, scan: &Scan, today: Day) -> rusqlite::Resul
     for (id, conversation) in accepted {
         insert_totals(&transaction, id, conversation)?;
     }
-    transaction.execute(
-        "DELETE FROM plugin_version WHERE day = ?1",
-        [today.to_string()],
-    )?;
+    // An empty list means unknown, not that no plugin is installed.
+    if !scan.installed.is_empty() {
+        transaction.execute(
+            "DELETE FROM plugin_version WHERE day = ?1",
+            [today.to_string()],
+        )?;
+    }
     let mut insert = transaction
         .prepare("INSERT INTO plugin_version(day, plugin, version) VALUES (?1, ?2, ?3)")?;
     for (plugin, version) in &scan.installed {
@@ -708,6 +711,18 @@ mod tests {
                 [text("2026-12-27"), text("p"), text("1.2")],
             ]
         );
+    }
+
+    /// An empty list means unknown: the file is missing or was not read.
+    #[test]
+    fn empty_plugin_list_keeps_the_versions_of_the_day() {
+        let (_dir, mut store) = temp_store();
+        let mut listed = scan(vec![]);
+        listed.installed = vec![("p".into(), Some("1.0".into()))];
+        store.sync(&listed, TODAY).unwrap();
+        let before = dump(&store);
+        store.sync(&scan(vec![]), TODAY).unwrap();
+        assert_eq!(dump(&store), before);
     }
 
     #[test]
