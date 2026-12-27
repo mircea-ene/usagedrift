@@ -368,7 +368,7 @@ CREATE INDEX plugin_version_day ON plugin_version(plugin, day);
 **Files:** `src/store/query.rs`; `installed_plugins` in `src/logs/mod.rs`; `plugin_version` and the creation of the store in `src/store/mod.rs`
 
 - [ ] **Step 1:** Write failing tests on a store filled through `sync`: rows on `since` and `until` are included and the days next to them are not; `version_first_day` also covers days before the period; `project_names` has only projects of the loaded rows; unknown effort stays `None`; rows come sorted by day, session, agent, project and setup.
-  Two small changes in finished parts, also test first: all different installed versions of a plugin are kept per day (a plugin installed twice has two entries, equal entries count once, a second sync on the same day replaces the day), and creating the store checks inside its transaction that the file is still empty, otherwise `Error::NotAStore`.
+  Two small changes in finished parts, also test first: all different installed versions of a plugin are kept per day (a plugin installed twice has two entries, equal entries count once, a second sync on the same day replaces the day, unless its list is empty, because that means unknown), and creating the store checks inside its transaction that the file is still empty, otherwise `Error::NotAStore`.
 - [ ] **Step 2:** Run `cargo test --lib store::query`. Expected: FAIL.
 - [ ] **Step 3:** Implement `load` with one `SELECT` per field of `Data` and an `ORDER BY` in each. `plugin_versions` includes all entries of each plugin on its last day before the period, so that an update on the first day is visible.
 - [ ] **Step 4:** Run the tests. Expected: PASS.
