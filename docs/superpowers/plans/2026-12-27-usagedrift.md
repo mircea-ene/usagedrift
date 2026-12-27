@@ -489,7 +489,10 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
   - a model that goes from 10% to 36% of calls is a `Share` change, one from 10% to 34% is not; the same for effort, entry point and project, with the project's name
   - an unknown effort is compared under the name `unknown`
   - a plugin seen on or after the first day of the range and never before is added, if the first time is within the range; one seen before and never after the last day of the range is removed, only if a later session lists plugins and the last list before the range, or one within it, still has it; a version that differs from the previous entry and has its day in the range is updated
-  - aspects without a change are in `unchanged`; plugins are in neither list if no session lists plugins on both sides
+  - aspects without a change are in `unchanged`
+  - lists of plugins are compared only within the same project, because plugins can belong to one project: stopping work in one project or starting in another is no change
+  - plugins are in `unchanged` only if at least one project has a list on both sides, installed versions are known on both sides, and no difference is left open. Otherwise, without a proven change, they are in neither list. A difference is left open if a plugin is missing at the end but no list after the range proves that it was removed, or if a project has no list within the range and the lists before and after it differ
+  - an update means that the set of installed versions of a plugin differs from the previous day with an entry; two versions installed side by side on both days are no update
   - with the same mix `same_setup` is `Size`; if the model changes completely on the day, `Inseparable`; without a change of model or effort and with too little data, `NotEnoughData`. Too little data means a weight below 1, the minimum for a jump with few days: `size_at` returns `None` then
 - [ ] **Step 2:** Run `cargo test --lib context`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Order of `changes`: version, model, effort, plugins, entry point, projects; within one kind by name.

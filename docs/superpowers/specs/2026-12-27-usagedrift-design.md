@@ -326,7 +326,7 @@ The limit of 5% holds for each number, not for the whole report.
 ### What changed around the day
 
 - **Version:** used for the first time within the range.
-- **Plugins:** added, removed or updated within the range.
+- **Plugins:** added, removed or updated within the range. Lists are compared within the same project only. If the logs cannot show whether plugins changed, the report names them neither as changed nor as unchanged.
 - **Model, effort, entry point, project:** the share of calls differs by at least 25 percentage points before and after.
 - **Same model and effort:** the size of the jump is computed again, comparing only days with the same project, model and effort. If model or effort changed completely with the jump, the report says that the two cannot be separated.
 
