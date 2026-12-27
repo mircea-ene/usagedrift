@@ -2,7 +2,45 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-usagedrift is a command-line tool, in development, for people who use Claude Code every day and see their usage jump without knowing why. It is meant to read the local session logs, find the day a usage metric changed, and list what else changed then, such as the version, model, effort level or plugins. There is no code yet, so there are no commands or architecture to describe. Add both here once they exist.
+usagedrift is a command-line tool, in development, for people who use Claude Code every day and see their usage jump without knowing why. It reads the local session logs, finds the day a usage metric changed, and lists what else changed then, such as the version, model, effort level or plugins. The design in `docs/superpowers/specs/2026-12-27-usagedrift-design.md` is the authority on behaviour.
+
+## Commands
+
+Building needs Rust 1.89 or newer and a C compiler.
+
+| Task | Command |
+|---|---|
+| Build | `cargo build` |
+| All tests | `cargo test` |
+| One test | `cargo test --test statistics few_false_alarms_without_long_phases -- --nocapture` |
+| Tests of the local check, which `cargo test` does not run | `cargo test --example local_check` |
+| Lint | `cargo clippy --all-targets -- -D warnings` |
+| Format, and check the format | `cargo fmt`, `cargo fmt --check` |
+| Run | `cargo run -- --logs <temporary folder> --store <temporary file>` |
+| Local check | `cargo run --release --example local_check` |
+
+`cargo run` without `--logs` and `--store`, and the local check, read the real session logs. Only the person who owns the logs runs them that way.
+
+## Architecture
+
+One package with a library and a small binary. Data flows one way:
+
+```text
+log files -> logs -> store -> series -> detect -> context -> report
+                          \-> versions
+```
+
+`cli` sets the order of the steps. `model.rs` holds the types that the parts share. `report/verdict.rs` turns a finding of `detect` into a status.
+
+## Rules that are easy to break
+
+- `detect` is statistics only. It knows nothing about logs, versions or text.
+- An unknown value is `None`, or `null` in JSON, never 0 or a guess.
+- The limits in `tests/statistics.rs` come from the design and are never loosened. A limit that cannot be met goes back to the user.
+- The JSON output is a public interface, and so is the text of the report.
+- The store has a format number in `store/mod.rs`. A store that exists is never deleted or recreated by the program.
+- No network access and no `unsafe`. Never print or store prompts, answers, file contents or full paths.
+- Tests use made-up data only. A run of the program in a test or by hand has both `--logs` and `--store` pointing to temporary folders: an empty or missing `HOME` falls back to the real home folder.
 
 ## How this project is built
 
