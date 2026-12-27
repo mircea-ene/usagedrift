@@ -534,7 +534,7 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
   - numbers judged between different days are grouped by these days; a one-day range is shown as `since about 13 December`
   - days in another year than `until` include the year
   - the two explanations appear only if no rise is shown, confirmed or not, and at least one number of the four without the share is `NoLargeChange`; in other reports without a confirmed rise only the line `Prompts per active day, main session: 31 before 14 December, 58 since` appears; without a figure for one side both are left out
-  - no calls at all read `No responses found between 29 September and 27 December 2026.`
+  - no calls at all read `No responses found between 29 September and 27 December 2026.`; if there were only unreadable ones, the report and `versions` read `No readable responses found between …`
   - control characters in names are replaced by `?`
   - shared ids read `warning: 3 responses appear under two sessions and were counted once.`
 - [ ] **Step 2:** Run `cargo test --lib report::text`. Expected: FAIL.

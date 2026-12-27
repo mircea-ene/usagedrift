@@ -117,8 +117,9 @@ Limits of this evidence:
 | `--json` | report, `versions` | off |
 | `--logs <DIR>` | all, can be repeated | `$CLAUDE_CONFIG_DIR/projects`, otherwise `~/.claude/projects` |
 | `--store <FILE>` | all | `usage.db` in the data folder of the system, see "Store" |
+| `--version` | without a command | prints the name and version, such as `usagedrift 0.1.0` |
 
-`--since` and `--until` include the given day. Days are calendar days in the time zone of the system.
+Options of a command come after it. `--since` and `--until` include the given day. Days are calendar days in the time zone of the system.
 
 Exit codes: 0 when the command worked, whatever the report says; 1 when it failed; 2 for wrong options. Reports go to standard output, warnings and errors to standard error.
 
