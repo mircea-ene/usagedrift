@@ -1,6 +1,6 @@
 # usagedrift: design of the first version
 
-Status: draft, waiting for approval.
+Status: approved on 2026-12-27.
 
 ## Purpose
 
