@@ -127,8 +127,8 @@ The GitHub release is already public then, and the other publishing jobs may hav
 2. In the Actions tab, choose **Re-run failed jobs**, up to 30 days after the run. Do not choose **Re-run all jobs**: it would try to create the GitHub release again.
 3. If crates.io answers that the version already exists, it is published and there is nothing left to do.
 
-A re-run uses the commit of the tag, also for the workflows. It helps after you replaced a token or corrected the trusted publisher, but it does not see a fix in the repository. For that, release a new version, or publish the missing part by hand:
+A re-run uses the commit of the tag, also for the workflows. It uses a corrected trusted publisher. GitHub does not document whether it uses a token that you replaced after the run, so publish by hand if the job is refused again. A re-run does not see a fix in the repository. For that, release a new version, or publish the missing part by hand:
 
-- crates.io: check out the tag and run `cargo publish --locked`.
+- crates.io: run `cargo login` with a valid token, because the stored secret cannot be read back. Then check out the tag and run `cargo publish --locked`.
 - npm: as for [the first version](#publish-the-first-npm-version-by-hand), with the new tag.
 - Homebrew: copy `usagedrift.rb` from the GitHub release to `Formula/` in `homebrew-tap`, commit and push.
