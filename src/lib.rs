@@ -1,8 +1,5 @@
 //! usagedrift finds the day a Claude Code usage number changed.
 
-// Removed in Task 17.
-#![allow(dead_code, unused_variables)]
-
 use std::path::PathBuf;
 
 pub mod cli;
