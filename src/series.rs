@@ -1,8 +1,9 @@
 //! Stored totals to one value per number, project and day.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::LN_2;
 
-use crate::detect;
+use crate::detect::{self, Limits};
 use crate::model::{Counts, Day, Metric, Number, Row};
 
 /// A project's day needs this many calls to count.
@@ -42,8 +43,24 @@ pub fn build(rows: &[Row]) -> Series {
         input: detect::Input {
             days: days.len(),
             series,
+            limits: Number::ALL.map(|number| limits(number.metric)).to_vec(),
         },
         days,
+    }
+}
+
+/// The changes that must be ruled out before the report says that a number did
+/// not change much: a rise of 2 times, or 25 points in both directions for the share.
+pub fn limits(metric: Metric) -> Limits {
+    match metric {
+        Metric::HourShare => Limits {
+            low: -0.25,
+            high: 0.25,
+        },
+        _ => Limits {
+            low: f64::NEG_INFINITY,
+            high: LN_2,
+        },
     }
 }
 
@@ -253,6 +270,10 @@ mod tests {
         );
         assert_eq!(series.input.days, 3);
         assert_eq!(series.input.series.len(), Number::ALL.len());
+        assert_eq!(
+            series.input.limits,
+            Number::ALL.map(|number| limits(number.metric))
+        );
         assert_eq!(cells(&series, WRITES), [cell(0, 1, 0.0), cell(2, 1, 0.0)]);
     }
 

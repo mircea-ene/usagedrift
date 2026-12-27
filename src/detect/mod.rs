@@ -2,6 +2,7 @@
 
 mod checks;
 mod fit;
+mod groups;
 
 use rayon::prelude::*;
 
@@ -15,6 +16,9 @@ pub const FULL_DAYS: usize = 60;
 /// The number of active days needed to rule out a change.
 const BOUNDS_DAYS: usize = 30;
 
+/// The number of active days a group needs to be tested on its own.
+pub const GROUP_DAYS: usize = 15;
+
 /// One value of one number.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cell {
@@ -24,10 +28,26 @@ pub struct Cell {
     pub y: f64,
 }
 
+/// The changes on the test scale that must not fit the data any more.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    pub low: f64,
+    pub high: f64,
+}
+
+impl Limits {
+    /// Whether all changes from `low` to `high` stay within the limits.
+    pub fn contain(&self, low: f64, high: f64) -> bool {
+        low > self.low && high < self.high
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Input {
     pub days: usize,
     pub series: Vec<Vec<Cell>>,
+    /// In the order of `series`.
+    pub limits: Vec<Limits>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -71,6 +91,9 @@ pub struct Finding {
     pub active_days: usize,
     pub candidate: Option<Candidate>,
     pub bounds: Option<Bounds>,
+    /// The first and last day between which a change beyond the limits is ruled
+    /// out in every group with at least `GROUP_DAYS` days.
+    pub every_group: Option<(usize, usize)>,
 }
 
 /// The strongest splits of one series in one order of the days.
@@ -84,13 +107,14 @@ struct Maxima {
 /// One finding per series, in the same order.
 pub fn analyze(input: &Input, settings: &Settings) -> Vec<Finding> {
     let all: Vec<Prepared> = input.series.iter().map(|s| fit::prepare(s)).collect();
-    // By shuffle, then by series.
-    let shuffles: Vec<Vec<Maxima>> = (0..settings.shuffles as u64)
+    let orders: Vec<Vec<usize>> = (0..settings.shuffles as u64)
         .into_par_iter()
-        .map(|number| {
-            let order = shuffled_days(input.days, settings.seed.wrapping_add(number));
-            all.iter().map(|p| maxima(p, &order)).collect()
-        })
+        .map(|number| shuffled_days(input.days, settings.seed.wrapping_add(number)))
+        .collect();
+    // By shuffle, then by series.
+    let shuffles: Vec<Vec<Maxima>> = orders
+        .par_iter()
+        .map(|order| all.iter().map(|p| maxima(p, order)).collect())
         .collect();
     let chance_full = strongest_by_chance(&all, &shuffles, true);
     let chance_short = strongest_by_chance(&all, &shuffles, false);
@@ -140,10 +164,15 @@ pub fn analyze(input: &Input, settings: &Settings) -> Vec<Finding> {
             } else {
                 None
             };
+            let limits = input.limits[i];
+            let every_group = bounds
+                .filter(|b| limits.contain(b.low, b.high))
+                .and_then(|b| groups::period(p, &orders, limits, (b.first_day, b.last_day)));
             Finding {
                 active_days,
                 candidate,
                 bounds,
+                every_group,
             }
         })
         .collect()
@@ -165,11 +194,14 @@ fn central_splits(p: &Prepared, order: &[usize]) -> Vec<Split> {
 }
 
 fn maxima(p: &Prepared, order: &[usize]) -> Maxima {
-    let strongest = |splits: Vec<Split>| splits.iter().map(|s| s.strength).reduce(f64::max);
     Maxima {
-        any: strongest(fit::splits(p, order, min_weight(p))),
-        central: strongest(central_splits(p, order)),
+        any: strongest(&fit::splits(p, order, min_weight(p))),
+        central: strongest(&central_splits(p, order)),
     }
+}
+
+fn strongest(splits: &[Split]) -> Option<f64> {
+    splits.iter().map(|s| s.strength).reduce(f64::max)
 }
 
 /// The strongest split of each shuffle, over the full or the short series.
@@ -313,6 +345,19 @@ mod tests {
         values.iter().enumerate().map(cell).collect()
     }
 
+    /// A rise of 2 times matters in every series.
+    fn input(days: usize, series: Vec<Vec<Cell>>) -> Input {
+        let rise = Limits {
+            low: f64::NEG_INFINITY,
+            high: LN_2,
+        };
+        Input {
+            days,
+            limits: vec![rise; series.len()],
+            series,
+        }
+    }
+
     fn jump_on_day_40(day: usize) -> f64 {
         alternating(day) + if day >= 40 { LN_1_8 } else { 0.0 }
     }
@@ -321,18 +366,11 @@ mod tests {
     fn one_jump(series: usize) -> Input {
         let mut all = vec![two_groups(64, alternating); series];
         all[0] = two_groups(64, jump_on_day_40);
-        Input {
-            days: 64,
-            series: all,
-        }
+        input(64, all)
     }
 
     fn analyze_one(days: usize, cells: Vec<Cell>) -> Finding {
-        let input = Input {
-            days,
-            series: vec![cells],
-        };
-        analyze(&input, &Settings::default())[0]
+        analyze(&input(days, vec![cells]), &Settings::default())[0]
     }
 
     #[test]
@@ -377,6 +415,7 @@ mod tests {
                 .install(|| analyze(&input, &Settings::default()))
         };
         let findings = on_threads(1);
+        assert!(findings[1].every_group.is_some());
         assert_eq!(on_threads(1), findings);
         assert_eq!(on_threads(4), findings);
     }
@@ -438,6 +477,7 @@ mod tests {
         input
             .series
             .push(one_group(&[0.0, 0.0, 0.0, 900.0, 900.0, 900.0]));
+        input.limits.push(input.limits[0]);
         assert_eq!(flags(&input), alone);
     }
 
@@ -479,10 +519,12 @@ mod tests {
                 first_day: 9,
                 last_day: 55,
             }),
+            every_group: Some((9, 55)),
         };
         for y in [0.0, 0.1, 1.0] {
             assert_eq!(analyze_one(64, one_group(&[y; 64])), steady, "{y}");
         }
+        // 128 / 9 = 14.2 and 64 / 9 = 7.1 give the same days.
         assert_eq!(analyze_one(64, two_groups(64, |_| 1.0)), steady);
     }
 
@@ -499,10 +541,7 @@ mod tests {
         let expected = 1.0 / 26.0 + (25.0_f64 / 312.0).sqrt();
 
         let constant = one_group(&[1.0; 30]);
-        let input = Input {
-            days: 30,
-            series: vec![constant.clone(), one_group(&values), constant],
-        };
+        let input = input(30, vec![constant.clone(), one_group(&values), constant]);
         let bounds = analyze(&input, &Settings::default())[1].bounds.unwrap();
         assert!((bounds.high - expected).abs() < 1e-9, "{bounds:?}");
         assert!((bounds.low + expected).abs() < 1e-9, "{bounds:?}");
@@ -513,20 +552,14 @@ mod tests {
     fn all_series_move_with_the_same_days() {
         let series = two_groups(64, noise);
         let alone = analyze_one(64, series.clone());
-        let input = Input {
-            days: 64,
-            series: vec![series; 2],
-        };
+        let input = input(64, vec![series; 2]);
         assert_eq!(analyze(&input, &Settings::default()), [alone; 2]);
     }
 
     #[test]
     fn chance_counts_every_series() {
         let constant = one_group(&[1.0; 64]);
-        let input = Input {
-            days: 64,
-            series: vec![constant.clone(), two_groups(64, noise), constant],
-        };
+        let input = input(64, vec![constant.clone(), two_groups(64, noise), constant]);
         let findings = analyze(&input, &Settings::default());
         assert!(!findings[1].candidate.unwrap().beats_chance);
     }
@@ -541,6 +574,7 @@ mod tests {
         };
         assert!(steady(&input));
         input.series.extend([waves.clone(), waves.clone(), waves]);
+        input.limits.extend([input.limits[0]; 3]);
         assert!(!steady(&input));
     }
 
@@ -549,6 +583,32 @@ mod tests {
         let doubled = |day| alternating(day) + if day >= 40 { LN_2 } else { 0.0 };
         let bounds = analyze_one(64, two_groups(64, doubled)).bounds.unwrap();
         assert!(bounds.high >= LN_2, "{bounds:?}");
+    }
+
+    #[test]
+    fn a_doubling_in_one_group_is_ruled_out_only_for_all_groups_together() {
+        // The other two thirds of the values hide it.
+        let cells = |size: f64| -> Vec<Cell> {
+            let days = 0..64;
+            days.flat_map(|day| {
+                [0, 1, 2].map(|group| {
+                    let rise = if group == 0 && day >= 32 { size } else { 0.0 };
+                    let y = alternating(day) + rise;
+                    Cell { day, group, y }
+                })
+            })
+            .collect()
+        };
+        let steady = analyze_one(64, cells(0.0));
+        assert!(steady.bounds.unwrap().high < LN_2);
+        assert_eq!(steady.every_group, Some((9, 55)));
+
+        let doubled = analyze_one(64, cells(LN_2));
+        assert!(doubled.bounds.unwrap().high < LN_2);
+        assert_eq!(doubled.every_group, None);
+
+        let all_doubled = analyze_one(64, two_groups(64, |day| if day < 32 { 0.0 } else { LN_2 }));
+        assert_eq!(all_doubled.every_group, None);
     }
 
     /// One value per day. All work moves from group 0 to group 1 on this day, and
@@ -576,10 +636,7 @@ mod tests {
     fn days_without_a_value_need_no_test() {
         // Another number has values on every day.
         let bounds = |cells: Vec<Cell>| {
-            let input = Input {
-                days: 120,
-                series: vec![cells, two_groups(120, alternating)],
-            };
+            let input = input(120, vec![cells, two_groups(120, alternating)]);
             analyze(&input, &Settings::default())[0].bounds
         };
         let every_second_day = || (0..120).step_by(2);
@@ -606,16 +663,9 @@ mod tests {
     #[test]
     fn nothing_to_find_gives_no_candidate() {
         let settings = Settings::default();
-        let empty = Input {
-            days: 0,
-            series: Vec::new(),
-        };
-        assert_eq!(analyze(&empty, &settings), []);
+        assert_eq!(analyze(&input(0, Vec::new()), &settings), []);
 
-        let input = Input {
-            days: 64,
-            series: vec![Vec::new(), one_group(&[0.0; 64])],
-        };
+        let input = input(64, vec![Vec::new(), one_group(&[0.0; 64])]);
         let findings = analyze(&input, &settings);
         assert_eq!(findings[0].active_days, 0);
         assert_eq!(findings[0].bounds, None);
@@ -630,7 +680,7 @@ mod tests {
         };
         let finding = analyze(&one_jump(1), &settings)[0];
         assert!(!finding.candidate.unwrap().beats_chance);
-        assert_eq!(finding.bounds, None);
+        assert_eq!((finding.bounds, finding.every_group), (None, None));
     }
 
     #[test]

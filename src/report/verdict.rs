@@ -2,6 +2,7 @@
 
 use crate::detect::{Bounds, FULL_DAYS, Finding};
 use crate::model::Metric;
+use crate::series;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Status {
@@ -65,14 +66,11 @@ fn reasons(finding: &Finding, too_many_unreadable: bool) -> Vec<Reason> {
     .collect()
 }
 
-/// The share is a difference, every other number a logarithm of a factor.
 fn rules_out(metric: Metric, bounds: Bounds) -> bool {
-    match metric {
-        Metric::HourShare => bounds.low > -0.25 && bounds.high < 0.25,
-        _ => bounds.high < 2.0_f64.ln(),
-    }
+    series::limits(metric).contain(bounds.low, bounds.high)
 }
 
+/// The share is a difference, every other number a logarithm of a factor.
 fn is_large(metric: Metric, size: f64) -> bool {
     let limit = match metric {
         Metric::HourShare => 0.10,
@@ -125,6 +123,7 @@ mod tests {
             active_days: FULL_DAYS,
             candidate,
             bounds,
+            every_group: None,
         }
     }
 

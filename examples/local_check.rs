@@ -196,6 +196,7 @@ fn select(input: &Input, order: &[usize]) -> Input {
     Input {
         days: order.len(),
         series: series.collect(),
+        limits: input.limits.clone(),
     }
 }
 
@@ -234,6 +235,7 @@ mod tests {
                     .collect(),
                 vec![cell(2, 1, of(2, 0.5))],
             ],
+            limits: vec![series::limits(CHANGED.metric); 2],
         }
     }
 
@@ -290,6 +292,7 @@ mod tests {
                     vec![cell(0, 0, 2.0), cell(0, 1, 2.25)],
                     vec![cell(0, 1, 2.5)],
                 ],
+                limits: input().limits,
             }
         );
     }

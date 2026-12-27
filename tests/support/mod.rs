@@ -6,6 +6,7 @@
 
 use usagedrift::detect::{Cell, FULL_DAYS, Input, SplitMix64};
 use usagedrift::model::Number;
+use usagedrift::series::limits;
 
 pub const DAYS: usize = FULL_DAYS;
 pub const NUMBERS: usize = Number::ALL.len();
@@ -56,7 +57,11 @@ pub fn history(settings: &History, seed: u64) -> Input {
             series(settings, jump, &schedule, &mut random)
         })
         .collect();
-    Input { days: DAYS, series }
+    Input {
+        days: DAYS,
+        series,
+        limits: Number::ALL.map(|number| limits(number.metric)).to_vec(),
+    }
 }
 
 /// The projects of each day, the main one first. The main project changes with
