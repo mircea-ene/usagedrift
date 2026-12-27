@@ -171,12 +171,13 @@ fn versions(
         .map(|row| version(row))
         .filter(|(first, _)| *first >= Some(start) && *first != history_start)
         .collect();
+    let mut changes = Vec::new();
     if !new.is_empty() {
-        return Some(vec![Change::Version {
+        changes.push(Change::Version {
             from: names(on_last_active_day.iter().map(|row| version(row)).collect()),
-            to: names(new),
+            to: names(new.clone()),
             used_before: false,
-        }]);
+        });
     }
 
     let since_jump: Vec<&Row> = rows
@@ -184,27 +185,28 @@ fn versions(
         .copied()
         .filter(|row| (first_after..=end).contains(&row.day))
         .collect();
-    let calls = Calls::by(&on_last_active_day, &since_jump, version)?;
-    if !calls.groups.values().any(|&group| calls.differs(group)) {
-        return Some(Vec::new());
-    }
-    let mut from = BTreeSet::new();
-    let mut to = BTreeSet::new();
-    for (version, &group) in &calls.groups {
-        let [before, after] = calls.shares(group);
-        if after < before {
-            from.insert(version.clone());
-        } else if calls.differs(group) {
-            to.insert(version.clone());
+    let mut is_same_mix = false;
+    if let Some(calls) = Calls::by(&on_last_active_day, &since_jump, version) {
+        is_same_mix = !calls.groups.values().any(|&group| calls.differs(group));
+        let mut from = BTreeSet::new();
+        let mut to = BTreeSet::new();
+        for (version, &group) in &calls.groups {
+            let [before, after] = calls.shares(group);
+            if after < before {
+                from.insert(version.clone());
+            } else if calls.differs(group) && !new.contains(version) {
+                to.insert(version.clone());
+            }
+        }
+        if !to.is_empty() {
+            changes.push(Change::Version {
+                from: names(from),
+                to: names(to),
+                used_before: true,
+            });
         }
     }
-    (!to.is_empty()).then(|| {
-        vec![Change::Version {
-            from: names(from),
-            to: names(to),
-            used_before: true,
-        }]
-    })
+    (is_same_mix || !changes.is_empty()).then_some(changes)
 }
 
 /// The calls before and after, by group.
@@ -695,6 +697,34 @@ mod tests {
         let found = find(&data);
         assert_eq!(found.changes, []);
         assert!(!found.unchanged.contains(&Aspect::Version));
+    }
+
+    #[test]
+    fn a_new_version_on_a_quiet_day_does_not_hide_a_switch_to_an_older_one() {
+        let versions = |since_jump: &str| {
+            let mut data = data((1..=10).chain(JUMP..=20), |on, row| {
+                row.setup.version = match on {
+                    1..=5 => "1.0.0",
+                    6..=10 => "1.1.0",
+                    _ => since_jump,
+                }
+                .into();
+            });
+            let mut quiet = row(11, 3);
+            quiet.setup.version = "1.2.0".into();
+            add(&mut data, quiet);
+            find(&data).changes
+        };
+
+        assert_eq!(
+            versions("1.0.0"),
+            [
+                version(&["1.1.0"], &["1.2.0"]),
+                older_version(&["1.1.0"], &["1.0.0"]),
+            ]
+        );
+        // An ordinary update.
+        assert_eq!(versions("1.2.0"), [version(&["1.1.0"], &["1.2.0"])]);
     }
 
     #[test]
