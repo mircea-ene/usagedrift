@@ -35,7 +35,7 @@ Decided by the user:
 | Confirmed | Strict: two projects, 60 active days, and a history that does not already move in waves |
 | False alarms | At most 1 in 20 reports, over all numbers and days together, if the work has no long phases. With long phases the simulation showed up to 11% |
 | Thin data | Show the figures, marked "not confirmed" |
-| No change | Say it only if a rise of 2 times or more is ruled out |
+| No change | Say it only if a rise of 2 times or more is ruled out: in every project with at least 15 active days, or, as a weaker statement, over all projects together |
 | Figures | Next to the size of a jump stand the plain averages over all projects. If they do not match the size, a line says why |
 | `sync` | Silent about unreadable entries. The next report shows them |
 | Work | If nothing rose, prompts per active day in the last 14 days and before |
@@ -100,6 +100,17 @@ Limits of this evidence:
 - With 30 active days, an earlier version of the wave check still gave up to 25% false alarms, which is why 60 are required.
 - In histories with long phases, a real jump is rarely confirmed. The same happens when one number jumps twice within the period, because the second jump looks like a wave. `--since` and `--until` can separate the two.
 
+A second simulation looked at a doubling in only one of several projects (600 histories per case, 60 active days, 200 shuffles). One common jump for all projects hides it, so every project is also tested on its own:
+
+| Projects | 1 | 2 | 3 | 6 |
+|---|---|---|---|---|
+| Doubling in one project ruled out on a named day, all projects together: mean (highest) | 1.7% (3.3%) | 22% (39%) | 39% (69%) | 52% (85%) |
+| The same, every project tested on its own, if that project was tested | 1.7% (3.3%) | 1.0% (2.3%) | 0.3% (1.2%) | 0.2% (0.8%) |
+| Numbers without a change that are ruled out, all projects together | 53% | 62% | 64% | 65% |
+| The same, every project tested on its own | 53% | 45% | 24% | 17% |
+
+With other schedules and lengths, a doubling in a tested project was ruled out in at most 6.2% of the histories. The strong statement is rare with several projects, because a project with 15 to 25 days can often not be told apart from one that doubled. The report therefore shows both levels. The 1-hour share was not part of this simulation.
+
 ## What the user sees
 
 ### Commands
@@ -142,11 +153,18 @@ CONFIRMED  Cache writes per call, main session: 1.8 times higher
 
   This shows what changed at the same time, not what caused it.
 
-NO RISE OF 2 TIMES OR MORE from 8 October to 17 December
-  Main session: cache reads per call, output per call, calls per prompt
-  Subagents: cache writes per call, cache reads per call, output per call
+NO RISE OF 2 TIMES OR MORE in any project with at least 15 active days, from
+  20 October to 2 December
+  Main session: output per call
 
-NO CHANGE OF 25 POINTS OR MORE from 8 October to 17 December
+NO RISE OF 2 TIMES OR MORE over all projects together, from 8 October to
+  17 December
+  Main session: cache reads per call, calls per prompt
+  Subagents: cache writes per call, cache reads per call, output per call
+  One project alone can still have risen.
+
+NO CHANGE OF 25 POINTS OR MORE in any project with at least 15 active days, from
+  8 October to 17 December
   Main session, subagents: share of cache writes that last 1 hour
 
 NOT ENOUGH DATA
@@ -186,15 +204,20 @@ A switch to a version that was used before is marked, and values that the logs d
 When nothing rose:
 
 ```text
-NO RISE OF 2 TIMES OR MORE in any number from 8 October to 17 December
+NO RISE OF 2 TIMES OR MORE in any number over all projects together, from
+  8 October to 17 December
+  One project alone can still have risen.
 
   If your limit still runs out faster, there are three explanations left:
     more work      31 prompts per active day before 14 December, 58 since
-    other projects work may have moved to projects that use more per call
+    other projects work may have moved to projects that use more per call, or
+                   only one project rose
     not in these logs, such as another device or how the server counts
 ```
 
-The three explanations appear only if the report shows no rise, confirmed or not, and rules out a rise of 2 times for every number that has data, apart from the share of 1-hour cache writes. Work in other projects is one of them because a jump is measured within each project. In all other reports without a confirmed rise, one line shows the amount of work without explaining it: `Prompts per active day, main session: 31 before 14 December, 58 since`.
+The three explanations appear only if the report shows no rise, confirmed or not, and rules out a rise of 2 times, at least over all projects together, for every number that has data, apart from the share of 1-hour cache writes. Work in other projects is one of them because a jump is measured within each project. In all other reports without a confirmed rise, one line shows the amount of work without explaining it: `Prompts per active day, main session: 31 before 14 December, 58 since`.
+
+For the 1-hour share, the line below the weaker statement is "One project alone can still have changed." If all calls of the period belong to one project, there is only one level, and the headings are shorter: `NO RISE OF 2 TIMES OR MORE from 8 October to 17 December`.
 
 A text such as "your tokens did not change, so the cause is not on this machine" would be wrong when someone simply works more, so the report shows the amount of work next to it.
 
@@ -214,7 +237,7 @@ Every number of both roles gets exactly one status. The first rule that fits dec
 |---|---|
 | Confirmed | Passes every condition in "Finding a jump" |
 | Not confirmed | Stronger than chance (step 5), but fails another condition |
-| No large change | A rise of 2 times is ruled out. For the 1-hour share: a change of 25 percentage points in either direction |
+| No large change | A rise of 2 times is ruled out, at least over all projects together. For the 1-hour share: a change of 25 percentage points in either direction |
 | Not confirmed | The best split shows a rise or drop of at least 1.25 times, or 10 percentage points for the share |
 | Not enough data | Everything else |
 
@@ -337,6 +360,17 @@ This needs at least 30 active days, but neither two projects nor the wave check.
 4. If it is below 2 times, a rise of 2 times or more is ruled out between the first and the last day of these splits, but only if every active day of the number between the two has such a split. A day can lack one when the work moves from one project to another, because no project then has enough days on both sides, and a rise on that day would not be seen. The number then counts as "not enough data". The report names both days, because a rise before the first one cannot be ruled out. With many projects, that can be weeks after the start.
 5. A number with the same value on every day has a size and an error of 0, so any change is ruled out. If fewer than 19 shuffles have a split from step 1, nothing is ruled out.
 
+These steps look at one common jump for all projects, which hides a rise in only one of them. If a rise is ruled out, every project with at least 15 active days of this number is therefore tested on its own, with only its own values and the same shuffles:
+
+6. Use the splits whose weight in this project is at least one ninth of its days, and take the cutoff that 95% of the shuffles stay below, over these splits. The largest rise that fits a split is its size plus the cutoff times its standard error.
+7. The middle of the project is made of the splits with a weight of at least one fifth of its days. Every one of them must rule out a rise of 2 times or more.
+8. From the middle, the period of the project grows day by day in both directions, over the splits of step 6, and stops before the first one that does not rule it out.
+9. If every tested project passes, the strong statement applies: "in any project with at least 15 active days". The report names the days that lie in the period of step 4 and in the periods of all tested projects. If a project fails, if no day is left, or if a project with fewer than 15 active days has at least 20% of the values, the weaker statement stays: "over all projects together".
+
+A rise in only one project that has fewer than 15 active days and less than 20% of the values can be missed, also with the strong statement, which therefore names the 15 days. For the 1-hour share, the same steps apply to a change of 25 points in both directions.
+
+The period may grow because a false statement needs the test on the true day to fail, and with a cutoff over all splits this happens in at most 5% of the histories, however the period was chosen. No correction for the number of projects is needed, because every one of them must pass.
+
 The limit of 5% holds for each number, not for the whole report.
 
 ### What changed around the day
@@ -370,7 +404,8 @@ A generator makes histories with known properties. CI checks these limits with 6
 | 1.8 and 3 times jumps after 30 or 50% of the days confirmed, no long phases | at least 75% |
 | 1.8 and 3 times jumps after 80% of the days confirmed, no long phases | at least 60% |
 | True day inside the range, no long phases | at least 88% |
-| "No rise of 2 times" said although a rise of 2 times happened | at most 8% |
+| "No rise of 2 times" said over all projects together, although all of them rose 2 times | at most 8% |
+| "No rise of 2 times" said for every project on a named day, although one tested project rose 2 times on that day | at most 8% |
 
 If a limit cannot be met, the method goes back to the user. The limits are not loosened quietly.
 
@@ -420,7 +455,7 @@ These are smaller choices made while writing. Each one can be changed.
 7. At most three unconfirmed jumps are shown with figures, and only if they reach 1.25 times or 10 points, or are stronger than chance.
 8. The report is in English and has no colours.
 9. For the 1-hour share, "no change" means that a change of 25 points is ruled out.
-10. "No rise" needs 30 active days.
+10. "No rise" needs 30 active days, and 15 in a project that is tested on its own.
 11. Users whose 90 days contain fewer than 60 active days can go further back with `--since`.
 
 ## Risks

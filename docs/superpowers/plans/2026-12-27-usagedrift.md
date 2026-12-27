@@ -44,7 +44,7 @@ JSON of the report. Every key is always present:
   "active_days": 64, "sessions": 212, "calls": 9412,
   "numbers": [{
     "role": "main", "metric": "cache_writes_per_call", "status": "confirmed",
-    "active_days": 64, "reasons": [], "judged_from": null, "judged_until": null,
+    "active_days": 64, "reasons": [], "judged_from": null, "judged_until": null, "every_project": null,
     "jump": {
       "since": "2026-12-13", "range": ["2026-12-11", "2026-12-15"],
       "unit": "times", "size": 1.8, "before": 7400.0, "after": 13300.0,
@@ -70,6 +70,7 @@ JSON of the report. Every key is always present:
 - `unknown`: `effort` and `entry_point` if at least 25% of the calls `before` or `after` have no value, with these shares. Can be empty.
 - `changes[].kind`: `version` (`from`, `to`, `used_before`: a switch to a version used before), `plugin_added`, `plugin_removed` (`name`), `plugin_updated` (`name`, `from`, `to`), `share` (`aspect`, `name`, `before`, `after`). `aspect` and `unchanged` use `version`, `model`, `effort`, `plugins`, `entry_point`, `projects`.
 - `problem`: `missing`, `wrong_type`, `too_large`, `invalid_json` (only with the field `line`).
+- `every_project`: for `no_large_change`, `true` if a large change is ruled out in every project with at least 15 active days, `false` if only over all projects together; otherwise `null`.
 - `jump`, `work`, `judged_from`, `judged_until` can be `null`. `warnings` can be empty.
 
 JSON of `versions`: `{"schema": 1, "period": {...}, "versions": [{"role", "version", "sessions", "calls", "cache_reads_per_call", "cache_writes_per_call", "output_per_call", "hour_share"}]}`, sorted by role, then by the first day each version was used. `hour_share` is `null` without cache writes.
@@ -728,6 +729,34 @@ The table `unreadable` gets the column `problem TEXT NOT NULL` after `field`. St
 - [ ] **Step 3:** Texts: `field "usage.output_tokens" missing`, `field "usage.output_tokens" wrong type`, `field "usage.output_tokens" too large`, `line is not valid JSON`. JSON: every entry of `details` has `problem`.
 - [ ] **Step 4:** Implement, run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, commit `Name the reason of an unreadable entry`.
 
+### Task 26: Test every project on its own
+
+**Parallel with:** none
+
+**Files:** Create `src/detect/groups.rs`. Modify `src/detect/mod.rs`, `src/series.rs`, `src/report/verdict.rs`, `src/report/mod.rs`, `src/report/text.rs`, `src/report/json.rs`, `examples/local_check.rs`, `tests/support/mod.rs`, `tests/statistics.rs`, `tests/cli.rs`, `README.md`
+
+**Interfaces:**
+
+```rust
+// detect
+pub struct Limits { pub low: f64, pub high: f64 }             // changes on the test scale that must not fit any more
+pub struct Input { pub days: usize, pub series: Vec<Vec<Cell>>, pub limits: Vec<Limits> }   // limits in the order of series
+pub struct Finding { /* as before */ pub every_group: Option<(usize, usize)> }              // first and last day
+// report/mod.rs
+pub struct Item { /* as before */ pub every_project: Option<bool> }
+```
+
+The limits of a number (a rise of ln 2; 0.25 in both directions for the share) are defined in one place and used by `series` and `verdict`. `every_group` is computed only if `bounds` lies within the limits. `detect` still knows nothing about projects, metrics or text.
+
+JSON: `every_project` is `true` if every tested project passes, `false` if only all projects together do, `null` if the status is not `no_large_change`. `judged_from` and `judged_until` are the days of the statement that is shown.
+
+- [ ] **Step 1:** Failing unit tests in `groups.rs`: a rise in one of two groups with the other steady gives `None`; both steady give a period; the middle passes and an outer split fails: the period ends before it; a group with 14 days and 20% of the values gives `None`, with less than 20% it is ignored; two groups whose periods do not overlap give `None`; one group alone; a drop does not matter for a number, but does for the share; the same input gives the same result with any number of threads.
+- [ ] **Step 2:** Implement "Ruling out a rise", steps 6 to 9 of the design. The shuffles are those of `analyze` (same seeds, whole days).
+- [ ] **Step 3:** `tests/statistics.rs`: a doubling in only one project, after 30, 50 and 80% of the days, with 2, 3 and 6 projects, without and with long phases. Limit: the strong statement with the day of the doubling inside the named days in at most 8% of the histories in which that project was tested. Print how often each level is given without a change. No existing limit changes.
+- [ ] **Step 4:** Texts as in the design under "Report", both levels, both kinds of numbers, one project only, "in any number" (`in any number, in any project with at least 15 active days, from …` for the strong level). Numbers are grouped by their days as before; the line "One project alone can still have risen." stands once, below the last block of the weaker level for this kind of number. The three explanations need the weaker level at least.
+- [ ] **Step 5:** README: the example (real, unedited output), "What it cannot tell you", and the explanation of the two levels in plain words.
+- [ ] **Step 6:** Run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`. Report all measured values and the time of a report with 90 days and 6 projects. Commit in sensible steps.
+
 ## Order
 
 | Round | Tasks |
@@ -741,5 +770,6 @@ The table `unreadable` gets the column `problem TEXT NOT NULL` after `field`. St
 | 7 | 19, 20, 21 |
 | 8 | 23 |
 | 9 | 25 |
+| 10 | 26 |
 
-A task may start as soon as everything it uses is merged. After Task 21 comes the final review of the whole branch by three reviewers at the same time (simplicity, bugs, conventions). Task 22 fixed its findings and has no section here. Task 23 follows from four findings that changed the design. Its Step 6 was built on its own as Task 24. Task 25 follows from a finding in the review of Task 22. Where an earlier task says something else, these tasks apply. The local check on real logs comes last.
+A task may start as soon as everything it uses is merged. After Task 21 comes the final review of the whole branch by three reviewers at the same time (simplicity, bugs, conventions). Task 22 fixed its findings and has no section here. Task 23 follows from four findings that changed the design. Its Step 6 was built on its own as Task 24. Task 25 follows from a finding in the review of Task 22, and Task 26 from one in the review of Task 24. Where an earlier task says something else, these tasks apply. The local check on real logs comes last.
