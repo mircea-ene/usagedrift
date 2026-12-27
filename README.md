@@ -72,14 +72,14 @@ To remove it, run `cargo uninstall usagedrift`.
 |---|---|---|
 | `--since <YYYY-MM-DD>` | report, `versions` | 89 days before `--until` |
 | `--until <YYYY-MM-DD>` | report, `versions` | today |
-| `--json` | report, `versions` | off |
+| `--json` | report, `versions` | off, see the [format](docs/superpowers/plans/2026-12-27-usagedrift.md#public-interface) |
 | `--logs <DIR>` | all, can be repeated | `$CLAUDE_CONFIG_DIR/projects`, otherwise `~/.claude/projects` |
 | `--store <FILE>` | all | `usage.db`, see [What is stored](#what-is-stored) |
 | `--version` | without a command | |
 
 Options of a command come after it: `usagedrift versions --json`. Both days of `--since` and `--until` are included. The exit code is 0 when the command worked, 1 when it failed, and 2 for wrong options.
 
-A report can name your project folders and plugins. Read it before you paste it into a public issue.
+A report can name your project folders and plugins. An error message can name a file or folder with its full path. Read both before you paste them into a public issue.
 
 ## What it cannot tell you
 
@@ -114,7 +114,7 @@ A [Claude Code hook](https://code.claude.com/docs/en/hooks) can save the numbers
 }
 ```
 
-Replace `/full/path/to/usagedrift` with what `command -v usagedrift` prints (in PowerShell, `(Get-Command usagedrift).Source`, written with `/`). The hook can have another `PATH` than your terminal and hides its errors. If the path has spaces, put `\"` before and after it.
+Replace `/full/path/to/usagedrift` with what `command -v usagedrift` prints (in PowerShell, `(Get-Command usagedrift).Source`, written with `/`). The hook can have another `PATH` than your terminal and hides its errors. If the path has spaces, put `\"` before and after it. On Windows without Git Bash, Claude Code runs hooks in PowerShell, which also needs `& ` in front of the first `\"`.
 
 Your session does not wait for the hook. In `claude -p` runs, Claude Code can stop it before it finishes; the next run saves what is missing.
 
@@ -149,7 +149,6 @@ git clone https://github.com/mircea-ene/usagedrift
 cd usagedrift
 cargo build
 cargo test
-cargo test --example local_check
 ```
 
 `cargo run --release --example local_check` checks the method on your own logs. It prints only counts.

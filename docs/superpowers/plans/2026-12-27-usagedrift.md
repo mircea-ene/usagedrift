@@ -17,7 +17,7 @@
 - Must build and pass on macOS, Linux and Windows. No `unsafe`. No network access.
 - `cargo test`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` pass at the end of every task.
 - An unknown value is `None` or `null`, never 0 or a guess.
-- Never print or store prompts, answers, file contents or full paths.
+- Never print or store prompts, answers, file contents or full paths, except the file or folder named in an error message.
 - Tests use made-up data only. Nobody opens real session logs, except the person who runs the local check of Task 19, which prints only counts.
 - The repository is public: no local paths, client names or names of other private projects.
 - Only Task 1 and Task 21 change `Cargo.toml`. Only Task 1 and Task 17 change `src/lib.rs`.
@@ -83,8 +83,8 @@ JSON of `versions`: `{"schema": 1, "period": {...}, "versions": [{"role", "versi
 | `src/store/mod.rs`, `src/store/query.rs` | Schema, opening, sync; reading a period |
 | `src/series.rs` | Totals to one value per number, project and day |
 | `src/detect/fit.rs`, `src/detect/checks.rs`, `src/detect/mod.rs` | Split sums; two projects, waves, range; shuffles and `analyze` |
-| `src/context.rs`, `src/versions.rs` | What changed around a day; averages per version |
-| `src/report/verdict.rs`, `mod.rs`, `text.rs`, `json.rs` | Status rules; assembling; output |
+| `src/context.rs`, `src/context/plugins.rs`, `src/versions.rs` | What changed around a day; the part for plugins; averages per version |
+| `src/report/verdict.rs`, `mod.rs`, `text.rs`, `json.rs`, `samples.rs` | Status rules; assembling; output; made-up values for the tests of both outputs |
 | `src/cli.rs` | Options, paths, order of steps, exit codes |
 | `tests/cli.rs`, `tests/statistics.rs`, `tests/support/mod.rs` | Binary tests; limits from the spec; generator |
 | `examples/local_check.rs` | Local check on real logs |
@@ -134,6 +134,7 @@ pub struct Data { pub rows: Vec<Row>, pub unreadable: Vec<Unreadable>,
                   pub project_names: BTreeMap<i64, String>,
                   pub version_first_day: BTreeMap<String, Day>,       // whole history
                   pub plugins_seen: Vec<PluginSeen>, pub plugin_versions: Vec<PluginVersion> }
+impl Data { pub fn calls(&self) -> u64; pub fn unreadable_count(&self) -> u64; }
 
 // logs/entry.rs
 pub struct Response { pub message_id: String, pub id: ConversationId, pub time: Timestamp,
@@ -154,6 +155,7 @@ pub struct Scan { pub conversations: Vec<Conversation>,               // sorted 
                   pub installed: Vec<(String, Option<String>)>, pub shared_ids: u64 }
 pub struct Source<'a> { pub dirs: &'a [PathBuf], pub installed_plugins: Option<&'a Path>,
                         pub time_zone: &'a TimeZone, pub today: Day }
+pub fn config_folder() -> Result<PathBuf, Error>;                     // of Claude Code
 pub fn scan(source: &Source, stored_sessions: &HashSet<String>) -> Result<Scan, Error>;
 
 // project.rs
@@ -175,7 +177,7 @@ pub struct Series { pub days: Vec<Day>, pub input: detect::Input }    // input.s
 pub fn build(rows: &[Row]) -> Series;
 pub fn value(metric: Metric, counts: &Counts) -> Option<f64>;         // plain value, no minimum
 pub fn cells_by_setup(rows: &[Row], number: Number, days: &[Day]) -> Vec<detect::Cell>;
-pub fn average(rows: &[Row], number: Number) -> Option<f64>;          // plain average over all rows
+pub fn average<'a>(rows: impl IntoIterator<Item = &'a Row>, number: Number) -> Option<f64>;   // plain average over all rows
 
 // detect
 pub struct Cell { pub day: usize, pub group: usize, pub y: f64 }      // y already on its test scale
@@ -188,6 +190,8 @@ pub struct Finding { pub active_days: usize, pub candidate: Option<Candidate>, p
 pub const FULL_DAYS: usize = 60;
 pub fn analyze(input: &Input, settings: &Settings) -> Vec<Finding>;   // same order as series
 pub fn size_at(cells: &[Cell], first_after: usize) -> Option<f64>;    // in fit.rs, re-exported
+#[doc(hidden)]
+pub struct SplitMix64(pub u64);                                       // also for made-up data in tests
 
 // context.rs
 pub enum Aspect { Version, Model, Effort, Plugins, EntryPoint, Projects }
@@ -221,7 +225,7 @@ pub struct Report { pub period: Period, pub active_days: usize, pub sessions: u6
 pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) -> Report;
 // report/text.rs
 pub fn report(r: &Report) -> String;
-pub fn versions(period: Period, rows: &[VersionRow]) -> String;
+pub fn versions(period: Period, rows: &[VersionRow], warnings: &[Warning]) -> String;
 pub fn warnings(w: &[Warning]) -> String;                             // empty string without warnings
 // report/json.rs
 pub fn report(r: &Report) -> String;

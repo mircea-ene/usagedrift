@@ -13,7 +13,6 @@ Building needs Rust 1.89 or newer and a C compiler.
 | Build | `cargo build` |
 | All tests | `cargo test` |
 | One test | `cargo test --test statistics few_false_alarms_without_long_phases -- --nocapture` |
-| Tests of the local check, which `cargo test` does not run | `cargo test --example local_check` |
 | Lint | `cargo clippy --all-targets -- -D warnings` |
 | Format, and check the format | `cargo fmt`, `cargo fmt --check` |
 | Run | `cargo run -- --logs <temporary folder> --store <temporary file>` |
@@ -39,7 +38,7 @@ log files -> logs -> store -> series -> detect -> context -> report
 - The limits in `tests/statistics.rs` come from the design and are never loosened. A limit that cannot be met goes back to the user.
 - The JSON output is a public interface, and so is the text of the report.
 - The store has a format number in `store/mod.rs`. A store that exists is never deleted or recreated by the program.
-- No network access and no `unsafe`. Never print or store prompts, answers, file contents or full paths.
+- No network access and no `unsafe`. Never print or store prompts, answers, file contents or full paths, except the file or folder named in an error message.
 - Tests use made-up data only. A run of the program in a test or by hand has both `--logs` and `--store` pointing to temporary folders: an empty or missing `HOME` falls back to the real home folder.
 
 ## How this project is built

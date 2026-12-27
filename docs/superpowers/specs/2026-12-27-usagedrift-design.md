@@ -96,7 +96,7 @@ Settings, all on a natural log scale:
 Limits of this evidence:
 
 - The simulated phases affect all numbers at once.
-- The shares of confirmed jumps in the table are for a jump in the middle of the history. A jump after 80% of 60 active days leaves 12 days to prove it, and only 65 to 78% are confirmed, because two projects often do not have enough days after it. Running the tool again some days later helps.
+- The shares of confirmed jumps in the table are for a jump in the middle of the history. A jump after 80% of 60 active days leaves 12 days to prove it, and only 65 to 78% are confirmed, because two projects often do not have enough days after it. Running the tool again some days later helps. The tests in CI confirm 77 to 91% of the jumps of 1.8 and 3 times after 30 or 50% of the days.
 - With 30 active days, an earlier version of the wave check still gave up to 25% false alarms, which is why 60 are required.
 - In histories with long phases, a real jump is rarely confirmed. The same happens when one number jumps twice within the period, because the second jump looks like a wave. `--since` and `--until` can separate the two.
 
@@ -184,7 +184,7 @@ NO RISE OF 2 TIMES OR MORE in any number from 8 October to 17 December
 
 The two explanations appear only if the report shows no rise, confirmed or not, and rules out a rise of 2 times for at least one number. In all other reports without a confirmed rise, one line shows the amount of work without explaining it: `Prompts per active day, main session: 31 before 14 December, 58 since`.
 
-The brief suggested "your tokens did not change, so the cause is not on this machine". That would be wrong when someone simply works more, so the report shows the amount of work next to it.
+A text such as "your tokens did not change, so the cause is not on this machine" would be wrong when someone simply works more, so the report shows the amount of work next to it.
 
 The size of a jump compares days within the same project, while the figures are plain averages over all projects, so that they can be checked with `usagedrift versions`. If the two differ by more than 1.1 times (5 points for the share), this line follows: "The averages differ from the 1.8 times because they are taken over all projects, while the jump is measured within each project."
 
@@ -269,9 +269,9 @@ One package with a library and a small binary. Each part can be tested alone:
 - A prompt in the main session is a user entry that is not a tool result, not marked as meta or as a summary, and either has no origin or comes from a human. Messages from other sessions also count, although they are marked as meta. Prompts are counted once per entry id. Each started subagent counts as one prompt. A prompt belongs to the first response that follows it in the same conversation, and takes its day, project, model and effort from there. A prompt without a response is left out.
 - The project is the repository of the working folder: the nearest parent with a `.git`. A linked worktree counts as its main repository. If the folder no longer exists, its worktree part is left out (`.claude/worktrees/<name>`, `.superpowers/worktrees/<name>`, `.worktrees/<name>`), and the repository around the nearest parent that still exists counts. Without such a repository, the remaining path counts. The store keeps the last folder name, plus a hash of the full path to tell two folders with the same name apart.
 - The first project found for a working folder is kept, so deleting or moving the folder later does not create a new project. Two separate clones of one repository count as two projects.
-- Plugins are taken from the names in skill listings, such as `plugin:skill`. Plugins without skills are missing there. The list of installed plugins with their versions is saved on every run, so plugin updates are known only from the first run on.
+- Plugins are taken from the names in skill listings, such as `plugin:skill`. Plugins without skills are missing there. The list of installed plugins with their versions is saved on every run without `--logs`, so plugin updates are known only from the first such run on. With `--logs` the list is not read.
 - If the lines of one response differ in their token counts, the line with the largest output counts.
-- A missing version, model or token count makes a response unreadable. A missing effort or entry point is stored as unknown. A cut-off last line is ignored without a warning, because the session may still be running.
+- A missing session id, message id, time, working folder, version, model or token count makes a response unreadable. So does a token count above 4,294,967,295, which no response can have. A missing effort or entry point is stored as unknown. A cut-off last line is ignored without a warning, because the session may still be running.
 
 ### Store
 
@@ -311,7 +311,7 @@ A project's day needs at least 5 calls to count. Calls per prompt also needs a p
 8. Wave check: from every number, remove its own strongest split, average the rest over the projects of a day, and measure how much each active day resembles the previous one (lag-1 autocorrelation). For the tested number, this value must be below 0.8 divided by the square root of the number of active days. The average over all numbers of both roles with a valid split must be below 0. If removing the split leaves nothing, as with a share that is always 100% and then always 0%, there are no waves: the tested number passes, and it does not count in the average. If no number has a value left to average, that condition passes too.
 9. The range contains all days whose split fits almost as well as the best one: `n × ln(rest of this split / rest of the best split)` is at most 6, where `n` is the number of values and "rest" is the sum of squared deviations.
 
-With fewer than 60 active days, nothing can be confirmed. The search then also accepts splits with a sum of 1, which equals 2 days before and 2 after in one project, so that short histories such as the one in issue 117010 still get figures.
+With fewer than 60 active days, nothing can be confirmed. The search then also accepts splits with a sum of 1, which equals 2 days before and 2 after in one project, so that short histories such as the one in [issue 117010 of Claude Code](https://github.com/anthropics/claude-code/issues/117010) still get figures.
 
 The random numbers start from a fixed value, so the same data always gives the same report.
 
@@ -329,7 +329,7 @@ The limit of 5% holds for each number, not for the whole report.
 
 ### What changed around the day
 
-- **Version:** used for the first time within the range.
+- **Version:** used for the first time within the range. Versions from the first day of the history never count as a change, because they may be older than the history.
 - **Plugins:** added, removed or updated within the range. A change counts on the first day a session shows it (for updates: the first run that records it), like the first use of a version. Lists are compared within the same project only. If the logs cannot show whether plugins changed, the report names them neither as changed nor as unchanged.
 - **Model, effort, entry point, project:** the share of calls differs by at least 25 percentage points before and after.
 - **Same model and effort:** the size of the jump is computed again, comparing only days with the same project, model and effort. If model or effort changed completely with the jump, the report says that the two cannot be separated.
@@ -360,7 +360,7 @@ A generator makes histories with known properties. CI checks these limits with 6
 
 If a limit cannot be met, the method goes back to the user. The limits are not loosened quietly.
 
-**Issue 117010:** a made-up history has the public averages of that issue. `versions` must show the 1.8 times, and the report must show it as "not confirmed", because it has too few days.
+**[Issue 117010 of Claude Code](https://github.com/anthropics/claude-code/issues/117010):** a made-up history has the public averages of that issue. `versions` must show the 1.8 times, and the report must show it as "not confirmed", because it has too few days.
 
 **Local check:** a developer tool reads the real logs of the person who runs it, draws days from them at random to build longer histories, and adds known jumps. It prints only how many were found and how many false alarms there were. Nothing from it goes into the repository.
 

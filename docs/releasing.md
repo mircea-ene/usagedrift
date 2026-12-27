@@ -12,7 +12,13 @@ For the owner of the repository. A release starts when a version tag is pushed. 
 
 The three jobs of step 3 run independently. A version with a suffix, such as `0.2.0-rc.1`, becomes a GitHub prerelease and skips them.
 
-Do not edit `release.yml` by hand. Change `dist-workspace.toml` and run `dist generate`; `dist generate --check` shows whether the two agree. The pinned action commits are in `dist-workspace.toml` too.
+Do not edit `release.yml` by hand. Change `dist-workspace.toml` and run `dist generate`; `dist generate --check` shows whether the two agree. The commits of the actions that `release.yml` uses are pinned in `dist-workspace.toml`; `ci.yml`, `publish-crate.yml` and `publish-npm.yml` hold their own.
+
+You need the same version of dist as in `dist-workspace.toml`:
+
+```sh
+cargo install cargo-dist --locked --version 0.34.0
+```
 
 ## npm
 
@@ -65,12 +71,11 @@ gh secret set CARGO_REGISTRY_TOKEN --repo mircea-ene/usagedrift
 
 ## The first release
 
-The order matters for npm only.
-
 1. [Set up](#set-up-once) the tap, crates.io and the two secrets.
-2. [Release the version](#release-a-version). The npm job succeeds with a notice and publishes nothing.
-3. Publish the npm package by hand, as below.
-4. Set up the trusted publisher later, shortly before the second release.
+2. Update `README.md` on `main` before you tag: remove the note "There is no release yet", and list under "Install" the commands for Homebrew, npm, crates.io and the install scripts. `dist plan --output-format=json` shows those for the scripts under `install_hint`; write `releases/latest/download` instead of `releases/download/v0.1.0` in them, so that they stay valid. The README is part of the published crate and npm package, where it cannot be changed afterwards. The npm command works only after step 4.
+3. [Release the version](#release-a-version). The npm job succeeds with a notice and publishes nothing.
+4. Publish the npm package by hand, as below.
+5. Set up the trusted publisher later, shortly before the second release.
 
 ## Publish the first npm version by hand
 
@@ -114,4 +119,16 @@ After the first publish from the workflow has worked, you can select **Require t
 
    The release notes show the commands for the install scripts. For the first release, the npm command works only after you have published by hand.
 
-If a publishing job fails, fix the cause, such as an expired token or trusted publisher, and re-run the failed jobs.
+## If a publishing job fails
+
+The GitHub release is already public then, and the other publishing jobs may have worked.
+
+1. Find the cause. If the npm job fails, check the [trusted publisher](#set-up-the-trusted-publisher) first: its values, and whether it has expired. The log does not say why npm refused it. For the other two jobs, check whether the token has expired.
+2. In the Actions tab, choose **Re-run failed jobs**, up to 30 days after the run. Do not choose **Re-run all jobs**: it would try to create the GitHub release again.
+3. If crates.io answers that the version already exists, it is published and there is nothing left to do.
+
+A re-run uses the commit of the tag, also for the workflows. It helps after you replaced a token or corrected the trusted publisher, but it does not see a fix in the repository. For that, release a new version, or publish the missing part by hand:
+
+- crates.io: check out the tag and run `cargo publish --locked`.
+- npm: as for [the first version](#publish-the-first-npm-version-by-hand), with the new tag.
+- Homebrew: copy `usagedrift.rb` from the GitHub release to `Formula/` in `homebrew-tap`, commit and push.
