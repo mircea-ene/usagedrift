@@ -187,21 +187,64 @@ fn shares<'a>(
 /// What was there on each day with an entry.
 type History<T> = BTreeMap<Day, BTreeSet<T>>;
 
+/// A change between two entries. It counts on the first day that shows it.
+#[derive(Clone, Copy)]
+struct Step {
+    last_before: Day,
+    first_shown: Day,
+}
+
+impl Step {
+    fn is_in(self, (start, end): (Day, Day)) -> bool {
+        (start..=end).contains(&self.first_shown)
+    }
+
+    /// Also true if the change can have happened within the range and shows later.
+    fn can_be_in(self, (start, end): (Day, Day)) -> bool {
+        self.first_shown >= start && self.last_before <= end
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Listing {
+    Added,
+    Removed,
+}
+
 /// `None` if the logs show neither a change nor that nothing changed.
 fn plugins(data: &Data, range: (Day, Day)) -> Option<Vec<Change>> {
     // The list of a session in several projects can belong to any of them. So
     // only what holds with and without these lists is certain.
     let certain = plugin_lists(data, false);
     let possible = plugin_lists(data, true);
-    let proven = |find: fn(&History<&str>, (Day, Day)) -> BTreeSet<String>| -> BTreeSet<String> {
-        let find_both = |(project, list)| &find(list, range) & &find(&possible[project], range);
-        certain.iter().flat_map(find_both).collect()
-    };
+    let mut listings = BTreeSet::new();
+    let mut open = false;
+    for (project, list) in &possible {
+        let with = listing_steps(list);
+        let without = certain.get(project).map(listing_steps).unwrap_or_default();
+        open |= with
+            .values()
+            .chain(without.values())
+            .any(|step| step.can_be_in(range));
+        for (listing, step) in with {
+            let also_without = without.get(&listing).is_some_and(|step| step.is_in(range));
+            if step.is_in(range) && also_without {
+                listings.insert(listing);
+            }
+        }
+    }
+    let updates = update_steps(&data.plugin_versions);
+    open |= updates.iter().any(|(step, _)| step.can_be_in(range));
 
-    let mut changes = Vec::new();
-    changes.extend(proven(added).into_iter().map(Change::PluginAdded));
-    changes.extend(proven(removed).into_iter().map(Change::PluginRemoved));
-    changes.extend(plugin_updates(&data.plugin_versions, range));
+    let mut changes: Vec<Change> = listings
+        .into_iter()
+        .map(|(listing, name)| match listing {
+            Listing::Added => Change::PluginAdded(name.into()),
+            Listing::Removed => Change::PluginRemoved(name.into()),
+        })
+        .collect();
+    let updates = updates.into_iter().filter(|(step, _)| step.is_in(range));
+    changes.extend(updates.map(|(_, change)| change));
     if !changes.is_empty() {
         return Some(changes);
     }
@@ -211,18 +254,23 @@ fn plugins(data: &Data, range: (Day, Day)) -> Option<Vec<Change>> {
         let plugins = installed.entry(entry.day).or_default();
         plugins.insert((&entry.plugin, entry.version.as_deref()));
     }
-    let versions_known = around(&installed, range)
-        .flatten()
-        .all(|(_, version)| version.is_some());
-    let unchanged = certain.values().any(|list| covers(list, range))
-        && certain
-            .values()
-            .chain(possible.values())
-            .all(|list| is_steady(list, range))
-        && covers(&installed, range)
-        && is_steady(&installed, range)
-        && versions_known;
-    unchanged.then_some(changes)
+    let same_versions = both_sides(&installed, range).is_some_and(|(before, after)| {
+        before == after && after.iter().all(|(_, version)| version.is_some())
+    });
+    let listed = certain
+        .values()
+        .any(|list| both_sides(list, range).is_some());
+    (!open && listed && same_versions).then_some(changes)
+}
+
+/// The last entry before the range and the first one on or after its last day.
+fn both_sides<T>(
+    history: &History<T>,
+    (start, end): (Day, Day),
+) -> Option<(&BTreeSet<T>, &BTreeSet<T>)> {
+    let (_, before) = history.range(..start).next_back()?;
+    let (_, after) = history.range(end..).next()?;
+    Some((before, after))
 }
 
 /// The listed plugins by project, because plugins can belong to one project.
@@ -248,59 +296,37 @@ fn plugin_lists(data: &Data, with_shared_sessions: bool) -> BTreeMap<i64, Histor
     lists
 }
 
-/// Plugins first listed within the range. The first list of all shows no change.
-fn added(list: &History<&str>, (start, end): (Day, Day)) -> BTreeSet<String> {
-    let mut known = BTreeSet::new();
-    let mut added = BTreeSet::new();
-    for (index, (day, plugins)) in list.range(..=end).enumerate() {
-        let new = plugins.difference(&known).copied().collect::<Vec<_>>();
-        if index > 0 && *day >= start {
-            added.extend(new.iter().map(|plugin| plugin.to_string()));
+/// When each plugin was first listed and first missing for good. The first list
+/// of all adds nothing, and the last one removes nothing.
+fn listing_steps<'a>(list: &History<&'a str>) -> BTreeMap<(Listing, &'a str), Step> {
+    let mut listed: BTreeMap<&str, (Day, Day)> = BTreeMap::new();
+    for (&day, plugins) in list {
+        for plugin in plugins {
+            listed.entry(plugin).or_insert((day, day)).1 = day;
         }
-        known.extend(new);
     }
-    added
-}
-
-/// Plugins of the last list before the range, or of one within it, that are
-/// missing from all later lists.
-fn removed(list: &History<&str>, (start, end): (Day, Day)) -> BTreeSet<String> {
-    let later: BTreeSet<&str> = list
-        .iter()
-        .filter(|(day, _)| **day > end)
-        .flat_map(|(_, plugins)| plugins.iter().copied())
-        .collect();
-    // Without a list within the range, the removal can have been after it.
-    if later.is_empty() || list.range(start..=end).next().is_none() {
-        return BTreeSet::new();
+    let mut steps = BTreeMap::new();
+    for (plugin, (first, last)) in listed {
+        if let Some(&last_before) = list.keys().rfind(|day| **day < first) {
+            let step = Step {
+                last_before,
+                first_shown: first,
+            };
+            steps.insert((Listing::Added, plugin), step);
+        }
+        if let Some(&first_shown) = list.keys().find(|day| **day > last) {
+            let step = Step {
+                last_before: last,
+                first_shown,
+            };
+            steps.insert((Listing::Removed, plugin), step);
+        }
     }
-    let added = added(list, (start, end));
-    around(list, (start, end))
-        .flatten()
-        .filter(|plugin| !later.contains(*plugin) && !added.contains(**plugin))
-        .map(|plugin| plugin.to_string())
-        .collect()
+    steps
 }
 
-/// The entries from the last one before the range to the first one on or after
-/// its last day.
-fn around<T>(history: &History<T>, (start, end): (Day, Day)) -> impl Iterator<Item = &BTreeSet<T>> {
-    let first = history.range(..start).next_back().map_or(start, |e| *e.0);
-    let last = history.range(end..).next().map_or(end, |e| *e.0);
-    history.range(first..=last).map(|(_, entry)| entry)
-}
-
-fn covers<T>(history: &History<T>, (start, end): (Day, Day)) -> bool {
-    history.range(..start).next().is_some() && history.range(end..).next().is_some()
-}
-
-fn is_steady<T: PartialEq>(history: &History<T>, range: (Day, Day)) -> bool {
-    let mut entries = around(history, range);
-    let first = entries.next();
-    entries.all(|entry| Some(entry) == first)
-}
-
-fn plugin_updates(versions: &[PluginVersion], (start, end): (Day, Day)) -> Vec<Change> {
+/// Sorted by plugin and day.
+fn update_steps(versions: &[PluginVersion]) -> Vec<(Step, Change)> {
     // One plugin can be installed in several versions at the same time.
     let mut installed: BTreeMap<&str, History<Option<&str>>> = BTreeMap::new();
     for entry in versions {
@@ -309,7 +335,7 @@ fn plugin_updates(versions: &[PluginVersion], (start, end): (Day, Day)) -> Vec<C
         versions.insert(entry.version.as_deref());
     }
 
-    let mut updates = Vec::new();
+    let mut steps = Vec::new();
     for (name, days) in installed {
         // An unknown version shows no update, so its day is left out.
         let known: Vec<(Day, String)> = days
@@ -319,17 +345,22 @@ fn plugin_updates(versions: &[PluginVersion], (start, end): (Day, Day)) -> Vec<C
                 Some((day, versions?.join(", ")))
             })
             .collect();
-        for ((_, from), (day, to)) in known.iter().zip(known.iter().skip(1)) {
-            if from != to && (start..=end).contains(day) {
-                updates.push(Change::PluginUpdated {
+        for ((last_before, from), (first_shown, to)) in known.iter().zip(known.iter().skip(1)) {
+            if from != to {
+                let step = Step {
+                    last_before: *last_before,
+                    first_shown: *first_shown,
+                };
+                let change = Change::PluginUpdated {
                     name: name.into(),
                     from: from.clone(),
                     to: to.clone(),
-                });
+                };
+                steps.push((step, change));
             }
         }
     }
-    updates
+    steps
 }
 
 fn same_setup(
@@ -752,78 +783,83 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_first_seen_in_the_range_is_added() {
-        for first in [10, 11, 15, 16] {
+    fn a_plugin_first_listed_in_the_range_is_added() {
+        for first in [10, 11, 15, 16, 17] {
             let mut data = same_versions();
             see(&mut data, 1, "old", 1..=20);
             see(&mut data, 1, "new", first..=20);
 
-            if (11..=15).contains(&first) {
-                assert_plugin_changes(&data, &[added("new")]);
-            } else {
-                assert_plugins_unchanged(&data);
+            match first {
+                11..=15 => assert_plugin_changes(&data, &[added("new")]),
+                // It can have been added on the last day of the range.
+                16 => assert_plugins_unknown(&data),
+                _ => assert_plugins_unchanged(&data),
             }
         }
     }
 
     #[test]
-    fn a_plugin_last_seen_around_the_range_is_removed() {
-        for last in [9, 10, 15, 16] {
+    fn a_plugin_first_missing_in_the_range_is_removed() {
+        for missing in [10, 11, 15, 16, 17] {
             let mut data = same_versions();
             see(&mut data, 1, "old", 1..=20);
-            see(&mut data, 1, "gone", 1..=last);
+            see(&mut data, 1, "gone", 1..missing);
 
-            if [10, 15].contains(&last) {
-                assert_plugin_changes(&data, &[removed("gone")]);
-            } else {
-                assert_plugins_unchanged(&data);
+            match missing {
+                11..=15 => assert_plugin_changes(&data, &[removed("gone")]),
+                16 => assert_plugins_unknown(&data),
+                _ => assert_plugins_unchanged(&data),
             }
         }
     }
 
     #[test]
-    fn a_plugin_that_was_there_only_within_the_range_is_added() {
+    fn a_plugin_listed_only_within_the_range_is_added_and_removed() {
         let mut data = same_versions();
         see(&mut data, 1, "old", 1..=20);
-        see(&mut data, 1, "short", 12..=15);
+        see(&mut data, 1, "short", 12..=13);
 
-        assert_plugin_changes(&data, &[added("short")]);
+        assert_plugin_changes(&data, &[added("short"), removed("short")]);
     }
 
     #[test]
-    fn a_missing_plugin_without_a_later_list_is_unknown() {
+    fn a_removal_needs_no_list_after_the_range() {
         let mut data = same_versions();
         see(&mut data, 1, "old", 1..=15);
-        see(&mut data, 1, "gone", 1..=12);
+        see(&mut data, 1, "gone", 1..=14);
 
-        assert_plugins_unknown(&data);
+        assert_plugin_changes(&data, &[removed("gone")]);
     }
 
     #[test]
-    fn a_plugin_missing_for_some_days_is_unknown() {
+    fn a_plugin_missing_for_some_days_is_not_removed() {
         let mut data = same_versions();
         see(&mut data, 1, "old", 1..=20);
         see(&mut data, 1, "a", (1..=11).chain(14..=20));
 
-        assert_plugins_unknown(&data);
+        assert_plugins_unchanged(&data);
     }
 
     #[test]
-    fn different_lists_around_a_gap_are_unknown() {
-        // The change can have happened after the range.
-        for (old, new) in [(1..=10, 16..=20), (1..=13, 17..=20)] {
-            let mut data = same_versions();
-            see(&mut data, 1, "old", old.clone().chain(new.clone()));
-            assert_plugins_unchanged(&data);
+    fn a_change_counts_on_the_first_day_that_shows_it() {
+        for (before, first, in_range) in [(1, 12, true), (10, 16, false), (11, 20, false)] {
+            let mut lists = same_versions();
+            see(&mut lists, 1, "old", [before, first]);
+            see(&mut lists, 1, "gone", [before]);
+            see(&mut lists, 1, "new", [first]);
+            let mut versions = data(1..=20, |_, _| ());
+            see(&mut versions, 1, "a", 1..=20);
+            install(&mut versions, before, &[("a", Some("1.0"))]);
+            install(&mut versions, first, &[("a", Some("2.0"))]);
 
-            see(&mut data, 1, "new", new);
-            assert_plugins_unknown(&data);
+            if in_range {
+                assert_plugin_changes(&lists, &[added("new"), removed("gone")]);
+                assert_plugin_changes(&versions, &[updated("a", "1.0", "2.0")]);
+            } else {
+                assert_plugins_unknown(&lists);
+                assert_plugins_unknown(&versions);
+            }
         }
-
-        let mut data = same_versions();
-        see(&mut data, 1, "old", (1..=10).chain(16..=20));
-        see(&mut data, 1, "gone", 1..=10);
-        assert_plugins_unknown(&data);
     }
 
     #[test]
@@ -897,7 +933,7 @@ mod tests {
 
     #[test]
     fn a_plugin_with_another_version_in_the_range_is_updated() {
-        for on in [10, 11, 15, 16] {
+        for on in [10, 11, 15, 16, 17] {
             let mut data = data(1..=20, |_, _| ());
             see(&mut data, 1, "a", 1..=20);
             for day in 1..=20 {
@@ -905,10 +941,10 @@ mod tests {
                 install(&mut data, day, &[("a", Some(version))]);
             }
 
-            if (11..=15).contains(&on) {
-                assert_plugin_changes(&data, &[updated("a", "1.0", "2.0")]);
-            } else {
-                assert_plugins_unchanged(&data);
+            match on {
+                11..=15 => assert_plugin_changes(&data, &[updated("a", "1.0", "2.0")]),
+                16 => assert_plugins_unknown(&data),
+                _ => assert_plugins_unchanged(&data),
             }
         }
     }
@@ -936,24 +972,14 @@ mod tests {
     }
 
     #[test]
-    fn different_versions_around_a_gap_are_unknown() {
-        let mut data = data(1..=20, |_, _| ());
-        see(&mut data, 1, "a", 1..=20);
-        install(&mut data, 10, &[("a", Some("1.0"))]);
-        install(&mut data, 16, &[("a", Some("2.0"))]);
-
-        assert_plugins_unknown(&data);
-    }
-
-    #[test]
     fn a_newly_installed_plugin_without_skills_is_unknown() {
-        let mut data = same_versions();
+        let base = ("base", Some("1.0"));
+        let mut data = data(1..=20, |_, _| ());
         see(&mut data, 1, "base", 1..=20);
-        install(
-            &mut data,
-            13,
-            &[("base", Some("1.0")), ("no-skills", Some("1.0"))],
-        );
+        install(&mut data, 1, &[base]);
+        for on in [13, 20] {
+            install(&mut data, on, &[base, ("no-skills", Some("1.0"))]);
+        }
 
         assert_plugins_unknown(&data);
     }
@@ -991,7 +1017,14 @@ mod tests {
         install(&mut data, 15, &[("a", Some("2.0"))]);
         assert_plugin_changes(&data, &[updated("a", "1.0", "2.0")]);
 
-        // The same on every day, but unknown.
+        // Known on both sides, so a day between them does not matter.
+        data.plugin_versions.clear();
+        for (on, version) in [(1, Some("1.0")), (12, None), (20, Some("1.0"))] {
+            install(&mut data, on, &[("a", version)]);
+        }
+        assert_plugins_unchanged(&data);
+
+        // The same on both sides, but unknown.
         data.plugin_versions.clear();
         for on in [1, 20] {
             install(&mut data, on, &[("a", None)]);
