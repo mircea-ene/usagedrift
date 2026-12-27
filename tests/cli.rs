@@ -488,6 +488,29 @@ fn only_unreadable_responses_are_not_called_none() {
 }
 
 #[test]
+fn token_counts_that_are_too_large_are_unreadable() {
+    let home = Home::with_history();
+    // The first one does not fit into the store.
+    for (number, count) in [u64::MAX, u64::from(u32::MAX) + 1].into_iter().enumerate() {
+        let name = format!("large-{number}");
+        let mut large = Session::new(&name, date(2026, 12, 21), "2.1.350");
+        large.calls = 1;
+        large.output = count;
+        home.write_logs(&format!("{name}.jsonl"), &large.lines());
+    }
+
+    assert_eq!(home.run(&["sync"]), (String::new(), String::new()));
+    let (_, warnings) = home.run(&[UNTIL]);
+    assert!(
+        warnings.starts_with(
+            "warning: 2 of 14 responses could not be read, all from version 2.1.350.\n"
+        ),
+        "{warnings}"
+    );
+    assert_eq!(home.json(&[UNTIL, "--json"])["calls"], 12);
+}
+
+#[test]
 fn warnings_go_to_standard_error() {
     let home = Home::with_history();
     let bad = Session::new("bad", date(2026, 12, 21), "2.1.350");

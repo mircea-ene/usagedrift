@@ -184,17 +184,11 @@ fn read_response(line: &Line) -> Result<Response, &'static str> {
     let model = message["model"].as_str().ok_or("model")?;
     let message_id = message["id"].as_str().ok_or("id")?;
     let usage = &message["usage"];
-    let writes = usage["cache_creation_input_tokens"]
-        .as_u64()
-        .ok_or("usage.cache_creation_input_tokens")?;
-    let reads = usage["cache_read_input_tokens"]
-        .as_u64()
-        .ok_or("usage.cache_read_input_tokens")?;
-    let output = usage["output_tokens"]
-        .as_u64()
-        .ok_or("usage.output_tokens")?;
-    let hour_writes = usage["cache_creation"]["ephemeral_1h_input_tokens"]
-        .as_u64()
+    let writes =
+        tokens(&usage["cache_creation_input_tokens"]).ok_or("usage.cache_creation_input_tokens")?;
+    let reads = tokens(&usage["cache_read_input_tokens"]).ok_or("usage.cache_read_input_tokens")?;
+    let output = tokens(&usage["output_tokens"]).ok_or("usage.output_tokens")?;
+    let hour_writes = tokens(&usage["cache_creation"]["ephemeral_1h_input_tokens"])
         .ok_or("usage.cache_creation.ephemeral_1h_input_tokens")?;
     Ok(Response {
         message_id: message_id.into(),
@@ -212,6 +206,12 @@ fn read_response(line: &Line) -> Result<Response, &'static str> {
         reads,
         output,
     })
+}
+
+/// `None` also for a count that no response can have. Sums of larger ones could
+/// overflow, or not fit into the store.
+fn tokens(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|&count| count <= u32::MAX.into())
 }
 
 fn prompt(line: &Line) -> Option<Entry> {
@@ -451,6 +451,34 @@ mod tests {
                 let time = (field != "timestamp").then(time);
                 assert_eq!(bad.time, time, "{field}");
             }
+        }
+    }
+
+    #[test]
+    fn a_token_count_above_the_limit_is_unreadable() {
+        for (pointer, field) in [
+            (
+                "/message/usage/cache_creation_input_tokens",
+                "usage.cache_creation_input_tokens",
+            ),
+            (
+                "/message/usage/cache_read_input_tokens",
+                "usage.cache_read_input_tokens",
+            ),
+            ("/message/usage/output_tokens", "usage.output_tokens"),
+            (
+                "/message/usage/cache_creation/ephemeral_1h_input_tokens",
+                "usage.cache_creation.ephemeral_1h_input_tokens",
+            ),
+        ] {
+            let with = |count: u64| {
+                let mut line = assistant();
+                *line.pointer_mut(pointer).unwrap() = json!(count);
+                line
+            };
+            let largest = u64::from(u32::MAX);
+            assert!(matches!(parse_json(&with(largest)), Entry::Response(_)));
+            assert_eq!(bad(&with(largest + 1)).field, field);
         }
     }
 
