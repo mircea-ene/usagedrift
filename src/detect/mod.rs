@@ -211,6 +211,13 @@ fn bounds(p: &Prepared, order: &[usize], cutoff: f64) -> Option<Bounds> {
     let splits = central_splits(p, order);
     let first_day = splits.first()?.first_after;
     let last_day = splits.last()?.first_after;
+    // When the work moves to another group, there can be days in between on which
+    // no group has enough days on both sides. A rise there would not be seen.
+    let has_split = |day| splits.iter().any(|s| s.first_after == day);
+    let mut between = p.cells.iter().map(|c| c.day);
+    if between.any(|day| (first_day..=last_day).contains(&day) && !has_split(day)) {
+        return None;
+    }
     // Infinite if many orders fit without any rest. Times an error of 0, that
     // is not a number.
     if cutoff.is_infinite() {
@@ -542,6 +549,58 @@ mod tests {
         let doubled = |day| alternating(day) + if day >= 40 { LN_2 } else { 0.0 };
         let bounds = analyze_one(64, two_groups(64, doubled)).bounds.unwrap();
         assert!(bounds.high >= LN_2, "{bounds:?}");
+    }
+
+    /// One value per day. All work moves from group 0 to group 1 on this day, and
+    /// the number triples.
+    fn moved_on(move_day: usize, days: impl Iterator<Item = usize>) -> Vec<Cell> {
+        days.map(|day| {
+            let moved = day >= move_day;
+            let rise = if moved { 3.0_f64.ln() } else { 0.0 };
+            Cell {
+                day,
+                group: usize::from(moved),
+                y: alternating(day) + rise,
+            }
+        })
+        .collect()
+    }
+
+    #[test]
+    fn nothing_is_ruled_out_if_a_day_between_cannot_be_tested() {
+        // Each group has enough days on both sides only in its own middle.
+        assert_eq!(analyze_one(60, moved_on(30, 0..60)).bounds, None);
+    }
+
+    #[test]
+    fn days_without_a_value_need_no_test() {
+        // Another number has values on every day.
+        let bounds = |cells: Vec<Cell>| {
+            let input = Input {
+                days: 120,
+                series: vec![cells, two_groups(120, alternating)],
+            };
+            analyze(&input, &Settings::default())[0].bounds
+        };
+        let every_second_day = || (0..120).step_by(2);
+        let one_group = every_second_day().map(|day| Cell {
+            day,
+            group: 0,
+            y: alternating(day / 2),
+        });
+        let found = bounds(one_group.collect()).unwrap();
+        // 60 / 9 = 6.7, and 8 of 60 days on one side weigh 6.9.
+        assert_eq!((found.first_day, found.last_day), (16, 104));
+        // The days with a value still count.
+        assert_eq!(bounds(moved_on(60, every_second_day())), None);
+    }
+
+    #[test]
+    fn a_move_outside_the_tested_days_does_not_matter() {
+        // 60 / 9 = 6.7. Group 0 weighs at most 2.5. Group 1 weighs 6.8 with 8 of
+        // its 50 days on one side.
+        let bounds = analyze_one(60, moved_on(10, 0..60)).bounds.unwrap();
+        assert_eq!((bounds.first_day, bounds.last_day), (18, 52));
     }
 
     #[test]

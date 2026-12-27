@@ -37,6 +37,7 @@ const fn with(project_spread: f64, phases: Phases) -> History {
         session_spread: 0.4,
         phases,
         jump: None,
+        move_day: None,
     }
 }
 
@@ -103,8 +104,11 @@ fn describe(settings: &History) -> String {
     let jump = settings.jump.map_or(String::new(), |jump| {
         format!(", {:.1} times from day {}", jump.size.exp(), jump.first_day)
     });
+    let moved = settings.move_day.map_or(String::new(), |day| {
+        format!(", all work moves on day {day}")
+    });
     format!(
-        "{} projects, spread {}, phases {:?}{jump}",
+        "{} projects, spread {}, phases {:?}{jump}{moved}",
         settings.projects, settings.project_spread, settings.phases
     )
 }
@@ -219,7 +223,19 @@ fn a_jump_in_one_of_two_projects_is_never_confirmed() {
 #[test]
 fn a_doubling_is_rarely_ruled_out() {
     let mut missed = Vec::new();
-    let settings = with_jumps(&[&STEADY[..], &LONG_PHASES[..]].concat(), &[LN_2]);
+    let all = [&STEADY[..], &LONG_PHASES[..]].concat();
+    let mut settings = with_jumps(&all, &[LN_2]);
+    // All work moves to another project on the day of the doubling. This is halfway,
+    // because after an earlier or later move only the days on one side of it are judged.
+    let first_day = DAYS / 2;
+    settings.extend(all.iter().map(|&settings| History {
+        jump: Some(Jump {
+            first_day,
+            size: LN_2,
+        }),
+        move_day: Some(first_day),
+        ..settings
+    }));
     for (i, settings) in settings.iter().enumerate() {
         let day = settings.jump.unwrap().first_day;
         let judged = judge(300 + i, settings);

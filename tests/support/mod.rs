@@ -19,6 +19,9 @@ pub struct History {
     pub session_spread: f64,
     pub phases: Phases,
     pub jump: Option<Jump>,
+    /// Instead of taking turns, project 0 has all work before this day and
+    /// project 1 from this day on.
+    pub move_day: Option<usize>,
 }
 
 /// Levels that last for several days, with their spread.
@@ -41,7 +44,12 @@ pub struct Jump {
 /// Every day is active. The same settings and seed always give the same history.
 pub fn history(settings: &History, seed: u64) -> Input {
     let mut random = Random::new(seed);
-    let schedule = schedule(settings.projects, &mut random);
+    let schedule = match settings.move_day {
+        Some(move_day) => (0..DAYS)
+            .map(|d| vec![usize::from(d >= move_day)])
+            .collect(),
+        None => schedule(settings.projects, &mut random),
+    };
     let series = (0..NUMBERS)
         .map(|number| {
             let jump = settings.jump.filter(|_| number == 0);
