@@ -40,6 +40,9 @@ pub struct Item {
     pub active_days: usize,
     /// The first and last day between which a large change is ruled out.
     pub judged: Option<(Day, Day)>,
+    /// Whether it is ruled out in every project with enough active days, or only
+    /// over all projects together. `None` if it is not ruled out.
+    pub every_project: Option<bool>,
     pub jump: Option<Jump>,
 }
 
@@ -76,6 +79,8 @@ pub struct Report {
     pub active_days: usize,
     pub sessions: u64,
     pub calls: u64,
+    /// Whether all calls belong to one project.
+    pub one_project: bool,
     pub items: Vec<Item>,
     pub work: Option<Work>,
     pub warnings: Vec<Warning>,
@@ -97,10 +102,12 @@ pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) 
         .zip(findings)
         .map(|(number, finding)| {
             let (status, reasons) = verdict(number.metric, &finding, too_many_unreadable);
+            let is_ruled_out = status == Status::NoLargeChange;
             let judged = finding
-                .bounds
-                .filter(|_| status == Status::NoLargeChange)
-                .map(|b| (series.days[b.first_day], series.days[b.last_day]));
+                .every_group
+                .or(finding.bounds.map(|b| (b.first_day, b.last_day)))
+                .filter(|_| is_ruled_out)
+                .map(|(first, last)| (series.days[first], series.days[last]));
             let jump = finding
                 .candidate
                 .filter(|_| matches!(status, Status::Confirmed | Status::NotConfirmed))
@@ -111,6 +118,7 @@ pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) 
                 reasons,
                 active_days: finding.active_days,
                 judged,
+                every_project: is_ruled_out.then_some(finding.every_group.is_some()),
                 jump,
             }
         })
@@ -119,11 +127,13 @@ pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) 
     let responses = || data.rows.iter().filter(|row| row.counts.calls > 0);
     let sessions: BTreeSet<&str> = responses().map(|row| row.id.session.as_str()).collect();
     let active: BTreeSet<Day> = responses().map(|row| row.day).collect();
+    let projects: BTreeSet<i64> = responses().map(|row| row.project).collect();
     Report {
         period,
         active_days: active.len(),
         sessions: sessions.len() as u64,
         calls,
+        one_project: projects.len() == 1,
         work: Some(work(&data.rows, &active, period.until)),
         items,
         warnings: warnings(data, shared_ids),
@@ -375,6 +385,7 @@ mod tests {
             assert_eq!(item.jump.is_some(), has_jump, "{item:?}");
             let is_judged = item.status == Status::NoLargeChange;
             assert_eq!(item.judged.is_some(), is_judged, "{item:?}");
+            assert_eq!(item.every_project.is_some(), is_judged, "{item:?}");
         }
     }
 
@@ -520,7 +531,11 @@ mod tests {
         let flat = item(&report, Metric::CacheReads);
         assert_eq!(flat.status, Status::NoLargeChange);
         assert_eq!(flat.judged, Some((day(9), day(55))));
-        assert!(text::report(&report).contains("from 8 October to 23 November"));
+        assert_eq!(flat.every_project, Some(true));
+        assert!(!report.one_project);
+        assert!(
+            text::report(&report).contains("15 active days, from\n  8 October to 23 November\n")
+        );
         let json = json::report(&report);
         assert!(json.contains("\"judged_from\": \"2026-10-08\""));
         assert!(json.contains("\"judged_until\": \"2026-11-23\""));
@@ -533,6 +548,29 @@ mod tests {
                 after: Some(10.0),
             })
         );
+    }
+
+    #[test]
+    fn a_project_that_cannot_be_tested_leaves_the_weaker_statement() {
+        let mut data = history([(1000, 50), (1000, 50)]);
+        // The second project has 14 of 64 values, and it needs 15 to be tested.
+        data.rows.retain(|row| match row.project {
+            1 => row.day < day(50),
+            _ => (day(20)..day(34)).contains(&row.day),
+        });
+        let report = built(&data);
+        assert_shape(&report);
+
+        let flat = item(&report, Metric::CacheReads);
+        assert_eq!(flat.status, Status::NoLargeChange);
+        assert_eq!(flat.every_project, Some(false));
+        assert!(text::report(&report).contains("  One project alone can still have risen.\n"));
+        assert!(json::report(&report).contains("\"every_project\": false"));
+
+        data.rows.retain(|row| row.project == 1);
+        let report = built(&data);
+        assert!(report.one_project);
+        assert_eq!(item(&report, Metric::CacheReads).every_project, Some(true));
     }
 
     #[test]

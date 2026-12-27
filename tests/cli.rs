@@ -860,11 +860,24 @@ fn a_flat_history_leaves_three_explanations() {
     }
 
     let (report, _) = home.run(&[UNTIL]);
+    // There is only one project.
+    let heading = "NO RISE OF 2 TIMES OR MORE from 16 November to 14 December\n";
+    assert!(report.contains(heading), "{report}");
     let explanations = "
   If your limit still runs out faster, there are three explanations left:
     more work      1 prompt per active day before 14 December, 1 since
-    other projects work may have moved to projects that use more per call
+    other projects work may have moved to projects that use more per call, or
+                   only one project rose
     not in these logs, such as another device or how the server counts
 ";
     assert!(report.ends_with(explanations), "{report}");
+
+    let report = home.json(&[UNTIL, "--json"]);
+    assert_eq!(report["numbers"][0]["judged_from"], "2026-11-16");
+    assert_eq!(report["numbers"][0]["every_project"], true);
+    // Without subagents.
+    assert_eq!(
+        report["numbers"][9].get("every_project"),
+        Some(&Value::Null)
+    );
 }

@@ -69,6 +69,7 @@ struct NumberOut<'a> {
     reasons: Vec<&'static str>,
     judged_from: Option<String>,
     judged_until: Option<String>,
+    every_project: Option<bool>,
     jump: Option<JumpOut<'a>>,
 }
 
@@ -190,6 +191,7 @@ fn number_out(item: &Item) -> NumberOut<'_> {
         reasons: item.reasons.iter().copied().map(reason_name).collect(),
         judged_from: item.judged.map(|(first, _)| first.to_string()),
         judged_until: item.judged.map(|(_, last)| last.to_string()),
+        every_project: item.every_project,
         jump: item.jump.as_ref().map(|jump| jump_out(metric, jump)),
     }
 }
@@ -363,6 +365,7 @@ mod tests {
             reasons: vec![],
             active_days: 64,
             judged: None,
+            every_project: None,
             jump: Some(jump()),
         }
     }
@@ -373,6 +376,7 @@ mod tests {
             active_days: 64,
             sessions: 212,
             calls: 9412,
+            one_project: false,
             items: vec![item(Number::ALL[0])],
             work: Some(Work {
                 since: date(2026, 12, 14),
@@ -414,6 +418,7 @@ mod tests {
             "numbers": [{
                 "role": "main", "metric": "cache_writes_per_call", "status": "confirmed",
                 "active_days": 64, "reasons": [], "judged_from": null, "judged_until": null,
+                "every_project": null,
                 "jump": {
                     "since": "2026-12-13", "range": ["2026-12-11", "2026-12-15"],
                     "unit": "times", "size": 1.8, "before": 7400.0, "after": 13300.0,
@@ -490,9 +495,11 @@ mod tests {
         let v = parsed_item(|i| {
             i.status = Status::NoLargeChange;
             i.judged = Some((date(2026, 10, 8), date(2026, 12, 17)));
+            i.every_project = Some(true);
             i.jump = None;
         });
         assert_eq!(v["status"], "no_large_change");
+        assert_eq!(v["every_project"], true);
         assert_eq!(v["judged_from"], "2026-10-08");
         assert_eq!(v["judged_until"], "2026-12-17");
         assert_eq!(v.get("jump"), Some(&Value::Null));
