@@ -125,6 +125,7 @@ struct Session<'a> {
     name: &'a str,
     day: Date,
     version: &'a str,
+    effort: Option<&'a str>,
     calls: usize,
     reads: u64,
     writes: u64,
@@ -138,6 +139,7 @@ impl<'a> Session<'a> {
             name,
             day,
             version,
+            effort: Some("high"),
             calls: 6,
             reads: 300_000,
             writes: 7_000,
@@ -156,13 +158,12 @@ impl<'a> Session<'a> {
             "message": {"content": "made up"},
         });
         let response = |number: usize| {
-            json!({
+            let mut response = json!({
                 "type": "assistant",
                 "sessionId": self.name,
                 "timestamp": format!("{}Z", noon + (number as i64 + 1).seconds()),
                 "cwd": "/work/app",
                 "version": self.version,
-                "effort": "high",
                 "entrypoint": "cli",
                 "message": {
                     "id": format!("{}-{number}", self.name),
@@ -174,7 +175,11 @@ impl<'a> Session<'a> {
                         "cache_creation": {"ephemeral_1h_input_tokens": self.hour_writes},
                     },
                 },
-            })
+            });
+            if let Some(effort) = self.effort {
+                response["effort"] = effort.into();
+            }
+            response
         };
         [prompt]
             .into_iter()
@@ -665,6 +670,7 @@ fn issue_117010_shows_the_averages_but_is_not_confirmed() {
                 name: &name,
                 day,
                 version,
+                effort: Some("high"),
                 calls: calls / days.len() + usize::from(index < calls % days.len()),
                 reads,
                 writes,
@@ -722,4 +728,94 @@ These are plain averages, not a test.
     assert!(jump.contains("9 active days, 60 needed."), "{report}");
     assert!(jump.contains("version   2.1.337 to 2.1.346\n"), "{report}");
     assert!(!report.contains("\nCONFIRMED"), "{report}");
+}
+
+/// Ten days with 7,000 cache writes per call, two quiet days, then ten days with
+/// 14,000. `edit` changes each session, and the number of its day comes with it.
+fn write_jump(home: &Home, edit: impl Fn(i8, &mut Session)) {
+    for number in 1..=22 {
+        let name = format!("day-{number}");
+        let mut session = Session::new(&name, date(2026, 12, number), "2.1.346");
+        if matches!(number, 11 | 12) {
+            session.calls = 3;
+        }
+        if number > 12 {
+            session.writes = 14_000;
+            session.hour_writes = 14_000;
+        }
+        edit(number, &mut session);
+        home.write_logs(&format!("{name}.jsonl"), &session.lines());
+    }
+}
+
+#[test]
+fn a_downgrade_and_an_unknown_effort_are_shown() {
+    let home = Home::new();
+    write_jump(&home, |number, session| {
+        if number <= 2 || number > 12 {
+            session.version = "2.1.337";
+        }
+        if number <= 5 || number > 12 {
+            session.effort = None;
+        }
+    });
+
+    let (report, _) = home.run(&[UNTIL]);
+    let changes = "
+  With the same model and, where known, the same effort: 2.0 times
+  Why not confirmed: 20 active days, 60 needed. Fewer than two projects show
+  it.
+
+  Changed around that day:
+    version   2.1.346 to 2.1.337 (used before)
+  Did not change: model, entry point, projects
+  Unknown: effort (no value for 45% of calls before, 100% after)
+";
+    assert!(report.contains(changes), "{report}");
+
+    let report = home.json(&[UNTIL, "--json"]);
+    let jump = &report["numbers"][0]["jump"];
+    assert_eq!(
+        jump["changes"],
+        json!([{"kind": "version", "from": ["2.1.346"], "to": ["2.1.337"], "used_before": true}])
+    );
+    assert_eq!(jump["unknown"][0]["aspect"], "effort");
+    assert_eq!(jump["unknown"][0]["after"], 1.0);
+}
+
+#[test]
+fn a_new_version_on_a_quiet_day_before_the_jump_is_shown() {
+    let home = Home::new();
+    write_jump(&home, |number, session| {
+        if number > 10 {
+            session.version = "2.1.350";
+        }
+    });
+
+    let (report, _) = home.run(&[UNTIL]);
+    assert!(report.contains("  since about 13 December\n"), "{report}");
+    assert!(
+        report.contains("    version   2.1.346 to 2.1.350\n"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_flat_history_leaves_three_explanations() {
+    let home = Home::new();
+    for number in 0..40 {
+        let name = format!("day-{number}");
+        let day = date(2026, 11, 10) + number.days();
+        let session = Session::new(&name, day, "2.1.346");
+        home.write_logs(&format!("{name}.jsonl"), &session.lines());
+    }
+
+    let (report, _) = home.run(&[UNTIL]);
+    let explanations = "
+  If your limit still runs out faster, there are three explanations left:
+    more work      1 prompt per active day before 14 December, 1 since
+    other projects work may have moved to projects that use more per call
+    not in these logs, such as another device or how the server counts
+";
+    assert!(report.ends_with(explanations), "{report}");
 }
