@@ -6,7 +6,7 @@ use jiff::ToSpan;
 
 use crate::context::{self, Aspect, Change, SameSetup, Unknown};
 use crate::detect::{self, Candidate, Settings};
-use crate::model::{Data, Day, Metric, Number, Period, Role, Row, Unreadable};
+use crate::model::{Data, Day, Metric, Number, Period, Problem, Role, Row, Unreadable};
 use crate::series::{self, Series};
 use verdict::{Reason, Status, verdict};
 
@@ -51,13 +51,21 @@ pub struct Work {
     pub after: Option<f64>,
 }
 
+/// Unreadable responses with the same version, field and problem.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnreadableDetail {
+    pub version: Option<String>,
+    pub field: String,
+    pub problem: Problem,
+    pub count: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Warning {
     Unreadable {
         count: u64,
         total: u64,
-        /// Version, field and count.
-        details: Vec<(Option<String>, String, u64)>,
+        details: Vec<UnreadableDetail>,
     },
     SharedIds(u64),
 }
@@ -201,18 +209,25 @@ fn work(rows: &[Row], active: &BTreeSet<Day>, until: Day) -> Work {
     }
 }
 
-/// One entry per version and field, the most frequent first.
-fn details(unreadable: &[Unreadable]) -> Vec<(Option<String>, String, u64)> {
-    let mut counts: BTreeMap<(&Option<String>, &str), u64> = BTreeMap::new();
+/// One entry per version, field and problem, the most frequent first.
+fn details(unreadable: &[Unreadable]) -> Vec<UnreadableDetail> {
+    let mut counts: BTreeMap<(&Option<String>, &str, Problem), u64> = BTreeMap::new();
     for entry in unreadable {
-        *counts.entry((&entry.version, &entry.field)).or_default() += entry.count;
+        *counts
+            .entry((&entry.version, &entry.field, entry.problem))
+            .or_default() += entry.count;
     }
     let mut details: Vec<_> = counts
         .into_iter()
-        .map(|((version, field), count)| (version.clone(), field.to_string(), count))
+        .map(|((version, field, problem), count)| UnreadableDetail {
+            version: version.clone(),
+            field: field.to_string(),
+            problem,
+            count,
+        })
         .collect();
-    // Stable, so that equal counts stay sorted by version and field.
-    details.sort_by_key(|&(.., count)| std::cmp::Reverse(count));
+    // Stable, so that equal counts stay sorted by version, field and problem.
+    details.sort_by_key(|detail| std::cmp::Reverse(detail.count));
     details
 }
 
@@ -225,6 +240,8 @@ mod tests {
     use crate::model::{ConversationId, Counts, PluginVersion, Setup};
 
     const CALLS: u64 = 19;
+    const MISSING: (&str, Problem) = ("model", Problem::Missing);
+    const BROKEN: (&str, Problem) = ("line", Problem::InvalidJson);
 
     fn day(index: usize) -> Day {
         date(2026, 9, 29)
@@ -322,11 +339,30 @@ mod tests {
         report.items.iter().find(|i| i.number == number).unwrap()
     }
 
-    fn unreadable(index: usize, version: Option<&str>, field: &str, count: u64) -> Unreadable {
+    fn unreadable(
+        index: usize,
+        version: Option<&str>,
+        (field, problem): (&str, Problem),
+        count: u64,
+    ) -> Unreadable {
         Unreadable {
             day: day(index),
             version: version.map(Into::into),
             field: field.into(),
+            problem,
+            count,
+        }
+    }
+
+    fn detail(
+        version: Option<&str>,
+        (field, problem): (&str, Problem),
+        count: u64,
+    ) -> UnreadableDetail {
+        UnreadableDetail {
+            version: version.map(Into::into),
+            field: field.into(),
+            problem,
             count,
         }
     }
@@ -572,7 +608,7 @@ mod tests {
     fn more_than_5_percent_unreadable_responses_block_every_verdict() {
         let mut data = history([(1000, 50), (1800, 50)]);
         let readable = 64 * 2 * CALLS;
-        data.unreadable = vec![unreadable(1, Some("1.0.0"), "model", 128)];
+        data.unreadable = vec![unreadable(1, Some("1.0.0"), MISSING, 128)];
         let report = built(&data);
         assert_eq!(item(&report, Metric::CacheWrites).status, Status::Confirmed);
         assert_eq!(
@@ -597,7 +633,7 @@ mod tests {
             [Warning::Unreadable {
                 count: 131,
                 total: readable + 131,
-                details: vec![(Some("1.0.0".into()), "model".into(), 131)],
+                details: vec![detail(Some("1.0.0"), MISSING, 131)],
             }]
         );
     }
@@ -606,10 +642,11 @@ mod tests {
     fn warnings_add_up_the_days_and_put_the_most_frequent_first() {
         let data = Data {
             unreadable: vec![
-                unreadable(0, Some("1"), "model", 2),
-                unreadable(0, Some("2"), "line", 3),
-                unreadable(1, Some("1"), "model", 2),
-                unreadable(1, None, "line", 1),
+                unreadable(0, Some("1"), MISSING, 2),
+                unreadable(0, Some("2"), BROKEN, 3),
+                unreadable(1, Some("1"), MISSING, 2),
+                unreadable(1, Some("1"), ("model", Problem::WrongType), 3),
+                unreadable(1, None, BROKEN, 1),
             ],
             ..Data::default()
         };
@@ -619,12 +656,13 @@ mod tests {
             report.warnings,
             [
                 Warning::Unreadable {
-                    count: 8,
-                    total: 8,
+                    count: 11,
+                    total: 11,
                     details: vec![
-                        (Some("1".into()), "model".into(), 4),
-                        (Some("2".into()), "line".into(), 3),
-                        (None, "line".into(), 1),
+                        detail(Some("1"), MISSING, 4),
+                        detail(Some("1"), ("model", Problem::WrongType), 3),
+                        detail(Some("2"), BROKEN, 3),
+                        detail(None, BROKEN, 1),
                     ],
                 },
                 Warning::SharedIds(3),

@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use super::{Item, Jump, Report, Warning, Work};
+use super::{Item, Jump, Report, UnreadableDetail, Warning, Work};
 use crate::context::{Aspect, Change, SameSetup, Unknown};
 use crate::detect;
-use crate::model::{Day, Metric, Number, Period, Role};
+use crate::model::{Day, Metric, Number, Period, Problem, Role};
 use crate::report::verdict::{Reason, Status};
 use crate::series;
 use crate::versions::VersionRow;
@@ -434,11 +434,11 @@ impl Out {
         );
     }
 
-    fn unreadable(&mut self, unread: u64, total: u64, details: &[(Option<String>, String, u64)]) {
+    fn unreadable(&mut self, unread: u64, total: u64, details: &[UnreadableDetail]) {
         let mut versions: Vec<String> = Vec::new();
         let mut unknown = false;
-        for (version, _, _) in details {
-            match version.as_deref().map(clean) {
+        for detail in details {
+            match detail.version.as_deref().map(clean) {
                 Some(version) if !versions.contains(&version) => versions.push(version),
                 Some(_) => {}
                 None => unknown = true,
@@ -466,15 +466,17 @@ impl Out {
             "         The log format may have changed. Please open an issue so that it can be
          updated: https://github.com/mircea-ene/usagedrift/issues/new
 ";
-        for (version, field, _) in details {
-            let version = match version {
+        for detail in details {
+            let version = match &detail.version {
                 Some(version) => format!("version {}", clean(version)),
                 None => "unknown version".to_string(),
             };
-            let problem = if field == "line" {
-                "line is not valid JSON".to_string()
-            } else {
-                format!("field \"{}\" missing", clean(field))
+            let field = |problem| format!("field \"{}\" {problem}", clean(&detail.field));
+            let problem = match detail.problem {
+                Problem::Missing => field("missing"),
+                Problem::WrongType => field("wrong type"),
+                Problem::TooLarge => field("too large"),
+                Problem::InvalidJson => "line is not valid JSON".to_string(),
             };
             self.line(&format!("         Include: {version}, {problem}"), 18);
         }
@@ -1022,13 +1024,25 @@ These are plain averages, not a test.
         );
     }
 
-    fn unreadable(details: &[(Option<&str>, &str)]) -> String {
+    const MISSING: (&str, Problem) = ("model", Problem::Missing);
+    const BROKEN: (&str, Problem) = ("line", Problem::InvalidJson);
+
+    fn detail(version: Option<&str>, (field, problem): (&str, Problem)) -> UnreadableDetail {
+        UnreadableDetail {
+            version: version.map(Into::into),
+            field: field.into(),
+            problem,
+            count: 1,
+        }
+    }
+
+    fn unreadable(details: &[(Option<&str>, (&str, Problem))]) -> String {
         warnings(&[Warning::Unreadable {
             count: 212,
             total: 9412,
             details: details
                 .iter()
-                .map(|&(version, field)| (version.map(Into::into), field.into(), 1))
+                .map(|&(version, field)| detail(version, field))
                 .collect(),
         }])
     }
@@ -1036,7 +1050,7 @@ These are plain averages, not a test.
     #[test]
     fn unreadable_example() {
         assert_eq!(
-            unreadable(&[(Some("2.1.350"), "usage.output_tokens")]),
+            unreadable(&[(Some("2.1.350"), ("usage.output_tokens", Problem::Missing))]),
             "\
 warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
          The log format may have changed. Please open an issue so that it can be
@@ -1049,9 +1063,9 @@ warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
     #[test]
     fn unreadable_entries_of_several_and_unknown_versions() {
         let text = unreadable(&[
-            (Some("2.1.349"), "model"),
-            (Some("2.1.350"), "model"),
-            (Some("2.1.350"), "line"),
+            (Some("2.1.349"), MISSING),
+            (Some("2.1.350"), MISSING),
+            (Some("2.1.350"), BROKEN),
         ]);
         assert!(text.contains("all from versions 2.1.349\n         and 2.1.350.\n"));
         assert!(text.ends_with(
@@ -1063,9 +1077,26 @@ warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
         ));
         assert_short_lines(&text);
 
-        let text = unreadable(&[(None, "line")]);
+        let text = unreadable(&[(None, BROKEN)]);
         assert!(text.contains("all from an unknown version."));
         assert!(text.contains("Include: unknown version, line is not valid JSON\n"));
+    }
+
+    #[test]
+    fn unreadable_entries_name_their_problem() {
+        let output = |problem| (Some("2.1.350"), ("usage.output_tokens", problem));
+        let text = unreadable(&Problem::ALL.map(output));
+        assert!(
+            text.ends_with(
+                "\
+         Include: version 2.1.350, field \"usage.output_tokens\" missing
+         Include: version 2.1.350, field \"usage.output_tokens\" wrong type
+         Include: version 2.1.350, field \"usage.output_tokens\" too large
+         Include: version 2.1.350, line is not valid JSON
+"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1474,7 +1505,7 @@ NO RISE OF 2 TIMES OR MORE from 8 October to 20 December
 
     #[test]
     fn unreadable_entries_of_known_and_unknown_versions_form_one_list() {
-        let text = unreadable(&[(Some("1"), "model"), (None, "model"), (Some("2"), "model")]);
+        let text = unreadable(&[(Some("1"), MISSING), (None, MISSING), (Some("2"), MISSING)]);
         assert!(
             text.replace("\n         ", " ")
                 .contains("all from versions 1, 2 and an unknown version.")
@@ -1487,7 +1518,7 @@ NO RISE OF 2 TIMES OR MORE from 8 October to 20 December
         let text = warnings(&[Warning::Unreadable {
             count: 1,
             total: 9412,
-            details: vec![(Some("2.1.350".into()), "model".into(), 1)],
+            details: vec![detail(Some("2.1.350"), MISSING)],
         }]);
         assert!(text.starts_with(
             "warning: 1 of 9,412 responses could not be read, from version 2.1.350.\n"
@@ -1543,7 +1574,7 @@ NO RISE OF 2 TIMES OR MORE from 8 October to 20 December
             j.changes = vec![Change::PluginAdded("a\u{202e}b\u{200b}c\u{2028}d".into())]
         });
         assert!(text.contains("plugin    a?b?c?d added\n"));
-        let text = unreadable(&[(Some("1\r"), "a\tb")]);
+        let text = unreadable(&[(Some("1\r"), ("a\tb", Problem::Missing))]);
         assert!(text.contains("version 1?, field \"a?b\""));
     }
 

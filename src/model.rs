@@ -99,12 +99,50 @@ impl AddAssign for Counts {
     }
 }
 
+/// Why a field of a response could not be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Problem {
+    /// Not there, or `null`.
+    Missing,
+    WrongType,
+    /// A number of tokens that no response can have.
+    TooLarge,
+    /// The whole line is broken. The field is `line`.
+    InvalidJson,
+}
+
+impl Problem {
+    pub const ALL: [Problem; 4] = [
+        Problem::Missing,
+        Problem::WrongType,
+        Problem::TooLarge,
+        Problem::InvalidJson,
+    ];
+
+    /// The name in the store and in the JSON output.
+    pub fn name(self) -> &'static str {
+        match self {
+            Problem::Missing => "missing",
+            Problem::WrongType => "wrong_type",
+            Problem::TooLarge => "too_large",
+            Problem::InvalidJson => "invalid_json",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Problem> {
+        Problem::ALL
+            .into_iter()
+            .find(|problem| problem.name() == name)
+    }
+}
+
 /// Responses that could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Unreadable {
     pub day: Day,
     pub version: Option<String>,
     pub field: String,
+    pub problem: Problem,
     pub count: u64,
 }
 

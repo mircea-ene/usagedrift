@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::model::{ConversationId, Setup};
+use crate::model::{ConversationId, Problem, Setup};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Response {
@@ -37,6 +37,7 @@ pub struct BadResponse {
     pub time: Option<Timestamp>,
     pub version: Option<String>,
     pub field: String,
+    pub problem: Problem,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -150,6 +151,7 @@ fn broken(line: &[u8]) -> Entry {
         time: None,
         version: None,
         field: "line".into(),
+        problem: Problem::InvalidJson,
     })
 }
 
@@ -162,34 +164,51 @@ fn response(line: &Line) -> Entry {
     }
     match read_response(line) {
         Ok(response) => Entry::Response(response),
-        Err(field) => Entry::Bad(BadResponse {
+        Err(unusable) => Entry::Bad(BadResponse {
             id: conversation(line).ok(),
             message_id: message
                 .and_then(|message| message.get("id")?.as_str())
                 .map(String::from),
             time: time(line),
             version: text(&line.version).map(String::from),
-            field: field.into(),
+            field: unusable.field.into(),
+            problem: unusable.problem,
         }),
     }
 }
 
-/// Fails with the name of the first field that cannot be read.
-fn read_response(line: &Line) -> Result<Response, &'static str> {
+/// A field that a response needs but that cannot be used.
+struct Unusable {
+    field: &'static str,
+    problem: Problem,
+}
+
+/// Fails with the first field that cannot be used.
+fn read_response(line: &Line) -> Result<Response, Unusable> {
     let id = conversation(line)?;
-    let time = time(line).ok_or("timestamp")?;
-    let cwd = text(&line.cwd).ok_or("cwd")?;
-    let version = text(&line.version).ok_or("version")?;
+    let time = required("timestamp", &line.timestamp, as_time)?;
+    let cwd = required("cwd", &line.cwd, as_text)?;
+    let version = required("version", &line.version, as_text)?;
     let message = line.message.as_ref().unwrap_or(&Value::Null);
-    let model = message["model"].as_str().ok_or("model")?;
-    let message_id = message["id"].as_str().ok_or("id")?;
+    let model = required("model", &message["model"], as_text)?;
+    let message_id = required("id", &message["id"], as_text)?;
     let usage = &message["usage"];
-    let writes =
-        tokens(&usage["cache_creation_input_tokens"]).ok_or("usage.cache_creation_input_tokens")?;
-    let reads = tokens(&usage["cache_read_input_tokens"]).ok_or("usage.cache_read_input_tokens")?;
-    let output = tokens(&usage["output_tokens"]).ok_or("usage.output_tokens")?;
-    let hour_writes = tokens(&usage["cache_creation"]["ephemeral_1h_input_tokens"])
-        .ok_or("usage.cache_creation.ephemeral_1h_input_tokens")?;
+    let writes = required(
+        "usage.cache_creation_input_tokens",
+        &usage["cache_creation_input_tokens"],
+        as_tokens,
+    )?;
+    let reads = required(
+        "usage.cache_read_input_tokens",
+        &usage["cache_read_input_tokens"],
+        as_tokens,
+    )?;
+    let output = required("usage.output_tokens", &usage["output_tokens"], as_tokens)?;
+    let hour_writes = required(
+        "usage.cache_creation.ephemeral_1h_input_tokens",
+        &usage["cache_creation"]["ephemeral_1h_input_tokens"],
+        as_tokens,
+    )?;
     Ok(Response {
         message_id: message_id.into(),
         id,
@@ -208,10 +227,35 @@ fn read_response(line: &Line) -> Result<Response, &'static str> {
     })
 }
 
-/// `None` also for a count that no response can have. Sums of larger ones could
+/// The value of a field, read by `read` unless it is not there or `null`.
+fn required<'a, T>(
+    field: &'static str,
+    value: impl Into<Option<&'a Value>>,
+    read: impl FnOnce(&'a Value) -> Result<T, Problem>,
+) -> Result<T, Unusable> {
+    match value.into() {
+        None | Some(Value::Null) => Err(Problem::Missing),
+        Some(value) => read(value),
+    }
+    .map_err(|problem| Unusable { field, problem })
+}
+
+fn as_text(value: &Value) -> Result<&str, Problem> {
+    value.as_str().ok_or(Problem::WrongType)
+}
+
+fn as_time(value: &Value) -> Result<Timestamp, Problem> {
+    as_text(value)?.parse().map_err(|_| Problem::WrongType)
+}
+
+/// Fails also for a count that no response can have. Sums of larger ones could
 /// overflow, or not fit into the store.
-fn tokens(value: &Value) -> Option<u64> {
-    value.as_u64().filter(|&count| count <= u32::MAX.into())
+fn as_tokens(value: &Value) -> Result<u64, Problem> {
+    // `as_u64` knows no number above `u64::MAX`, but `as_f64` does.
+    if value.as_f64().is_some_and(|count| count > u32::MAX.into()) {
+        return Err(Problem::TooLarge);
+    }
+    value.as_u64().ok_or(Problem::WrongType)
 }
 
 fn prompt(line: &Line) -> Option<Entry> {
@@ -266,12 +310,12 @@ fn plugins(line: &Line) -> Option<Entry> {
     })
 }
 
-/// Fails with the name of the field that hides which conversation it is.
-fn conversation(line: &Line) -> Result<ConversationId, &'static str> {
-    let session = text(&line.session_id).ok_or("sessionId")?;
+/// Fails with the field that hides which conversation it is.
+fn conversation(line: &Line) -> Result<ConversationId, Unusable> {
+    let session = required("sessionId", &line.session_id, as_text)?;
     let agent = match &line.agent_id {
         None => None,
-        Some(agent) => Some(agent.as_str().ok_or("agentId")?),
+        Some(agent) => Some(required("agentId", agent, as_text)?),
     };
     Ok(ConversationId {
         session: session.into(),
@@ -280,7 +324,7 @@ fn conversation(line: &Line) -> Result<ConversationId, &'static str> {
 }
 
 fn time(line: &Line) -> Option<Timestamp> {
-    text(&line.timestamp)?.parse().ok()
+    as_time(line.timestamp.as_ref()?).ok()
 }
 
 fn text(value: &Option<Value>) -> Option<&str> {
@@ -408,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_wrongly_typed_required_field_is_named() {
+    fn required_field_that_cannot_be_used_is_named_with_its_problem() {
         let fields = [
             ("/sessionId", "sessionId"),
             ("/timestamp", "timestamp"),
@@ -440,9 +484,16 @@ mod tests {
             let mut wrong = assistant();
             *wrong.pointer_mut(pointer).unwrap() = json!([1]);
 
-            for line in [missing, wrong] {
+            let mut null = assistant();
+            *null.pointer_mut(pointer).unwrap() = json!(null);
+
+            for (line, problem) in [
+                (missing, Problem::Missing),
+                (null, Problem::Missing),
+                (wrong, Problem::WrongType),
+            ] {
                 let bad = bad(&line);
-                assert_eq!(bad.field, field);
+                assert_eq!((bad.field.as_str(), bad.problem), (field, problem));
                 assert_eq!(bad.id, (field != "sessionId").then(main_id), "{field}");
                 let message_id = (field != "id").then(|| "msg_1".to_string());
                 assert_eq!(bad.message_id, message_id, "{field}");
@@ -471,14 +522,64 @@ mod tests {
                 "usage.cache_creation.ephemeral_1h_input_tokens",
             ),
         ] {
-            let with = |count: u64| {
+            let with = |count: Value| {
                 let mut line = assistant();
-                *line.pointer_mut(pointer).unwrap() = json!(count);
+                *line.pointer_mut(pointer).unwrap() = count;
                 line
             };
-            let largest = u64::from(u32::MAX);
-            assert!(matches!(parse_json(&with(largest)), Entry::Response(_)));
-            assert_eq!(bad(&with(largest + 1)).field, field);
+            let largest = with(json!(4_294_967_295_u64));
+            assert!(matches!(parse_json(&largest), Entry::Response(_)));
+            for (count, problem) in [
+                (json!(4_294_967_296_u64), Problem::TooLarge),
+                (json!(u64::MAX), Problem::TooLarge),
+                (json!(1e20), Problem::TooLarge),
+                (json!("10"), Problem::WrongType),
+                (json!(-1), Problem::WrongType),
+                (json!(-1e20), Problem::WrongType),
+                (json!(1.5), Problem::WrongType),
+            ] {
+                let bad = bad(&with(count.clone()));
+                assert_eq!(
+                    (bad.field.as_str(), bad.problem),
+                    (field, problem),
+                    "{count}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_or_time_that_cannot_be_used_has_the_wrong_type() {
+        for (pointer, value) in [
+            ("/sessionId", json!(7)),
+            ("/cwd", json!(7)),
+            ("/version", json!(2.1)),
+            ("/message/model", json!(7)),
+            ("/message/id", json!(7)),
+            ("/timestamp", json!("yesterday")),
+            // Above the limit for tokens, but not a number of tokens.
+            ("/timestamp", json!(1_772_600_767_890_u64)),
+        ] {
+            let mut line = assistant();
+            *line.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(bad(&line).problem, Problem::WrongType, "{pointer}");
+        }
+    }
+
+    #[test]
+    fn fields_without_their_parent_are_missing() {
+        for (parent, field) in [
+            ("/message", "model"),
+            ("/message/usage", "usage.cache_creation_input_tokens"),
+            (
+                "/message/usage/cache_creation",
+                "usage.cache_creation.ephemeral_1h_input_tokens",
+            ),
+        ] {
+            let mut line = assistant();
+            *line.pointer_mut(parent).unwrap() = json!(null);
+            let bad = bad(&line);
+            assert_eq!((bad.field.as_str(), bad.problem), (field, Problem::Missing));
         }
     }
 
@@ -487,7 +588,10 @@ mod tests {
         let mut line = assistant();
         line["agentId"] = json!(7);
         let bad = bad(&line);
-        assert_eq!(bad.field, "agentId");
+        assert_eq!(
+            (bad.field.as_str(), bad.problem),
+            ("agentId", Problem::WrongType)
+        );
         assert_eq!(bad.id, None);
     }
 
@@ -562,6 +666,7 @@ mod tests {
             time: None,
             version: None,
             field: "line".into(),
+            problem: Problem::InvalidJson,
         });
         assert_eq!(parse(br#"{"type":"assistant","message":{"#), expected);
     }
@@ -601,7 +706,10 @@ mod tests {
         let Entry::Bad(bad) = parse(line) else {
             panic!("expected Bad");
         };
-        assert_eq!(bad.field, "line");
+        assert_eq!(
+            (bad.field.as_str(), bad.problem),
+            ("line", Problem::InvalidJson)
+        );
     }
 
     #[test]

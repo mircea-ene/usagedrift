@@ -6,7 +6,8 @@ use rusqlite::{Connection, Params, Row as SqlRow};
 use super::{Store, failed};
 use crate::Error;
 use crate::model::{
-    ConversationId, Counts, Data, Day, Period, PluginSeen, PluginVersion, Row, Setup, Unreadable,
+    ConversationId, Counts, Data, Day, Period, PluginSeen, PluginVersion, Problem, Row, Setup,
+    Unreadable,
 };
 
 impl Store {
@@ -34,15 +35,16 @@ fn read(connection: &Connection, period: Period) -> rusqlite::Result<Data> {
         )?,
         unreadable: query(
             &transaction,
-            "SELECT day, version, field, count FROM unreadable
-             WHERE day BETWEEN ?1 AND ?2 ORDER BY day, version, field, count",
+            "SELECT day, version, field, problem, count FROM unreadable
+             WHERE day BETWEEN ?1 AND ?2 ORDER BY day, version, field, problem, count",
             days,
             |row| {
                 Ok(Unreadable {
                     day: day(row, 0)?,
                     version: row.get(1)?,
                     field: row.get(2)?,
-                    count: count(row, 3)?,
+                    problem: problem(row, 3)?,
+                    count: count(row, 4)?,
                 })
             },
         )?,
@@ -132,6 +134,12 @@ fn day(row: &SqlRow, column: usize) -> rusqlite::Result<Day> {
     text.parse().map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
     })
+}
+
+fn problem(row: &SqlRow, column: usize) -> rusqlite::Result<Problem> {
+    let name: String = row.get(column)?;
+    Problem::from_name(&name)
+        .ok_or_else(|| rusqlite::Error::InvalidColumnType(column, "problem".into(), Type::Text))
 }
 
 /// SQLite has no unsigned integers.
@@ -258,6 +266,7 @@ mod tests {
                 day,
                 version: None,
                 field: "line".into(),
+                problem: Problem::InvalidJson,
                 count: 7,
             })
             .to_vec();
@@ -269,6 +278,7 @@ mod tests {
             day,
             version: None,
             field: "line".into(),
+            problem: Problem::InvalidJson,
             count: 7,
         });
         assert_eq!(data.unreadable, unreadable);
@@ -278,6 +288,46 @@ mod tests {
             plugin: "p".into(),
         });
         assert_eq!(data.plugins_seen, seen);
+    }
+
+    #[test]
+    fn every_problem_of_a_field_is_loaded() {
+        let (_dir, mut store) = temp_store();
+        let mut main = conversation("s1", None, vec![]);
+        main.unreadable = Problem::ALL
+            .map(|problem| Unreadable {
+                day: SINCE,
+                version: Some("1".into()),
+                field: "model".into(),
+                problem,
+                count: 7,
+            })
+            .to_vec();
+        sync(&mut store, vec![main.clone()]);
+        let mut loaded = store.load(PERIOD).unwrap().unreadable;
+        loaded.sort_unstable();
+        assert_eq!(loaded, main.unreadable);
+    }
+
+    #[test]
+    fn an_unknown_problem_is_an_error() {
+        let (_dir, mut store) = temp_store();
+        let mut main = conversation("s1", None, vec![]);
+        main.unreadable = vec![Unreadable {
+            day: SINCE,
+            version: None,
+            field: "model".into(),
+            problem: Problem::Missing,
+            count: 7,
+        }];
+        sync(&mut store, vec![main]);
+        store.load(PERIOD).unwrap();
+        store
+            .connection
+            .execute("UPDATE unreadable SET problem = 'other'", [])
+            .unwrap();
+        let error = store.load(PERIOD).unwrap_err();
+        assert!(matches!(error, Error::Store(_)), "{error:?}");
     }
 
     #[test]

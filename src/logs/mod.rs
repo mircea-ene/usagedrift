@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use self::entry::{Entry, Prompt, Response};
 use crate::Error;
-use crate::model::{ConversationId, Counts, Day, Role, Setup, Unreadable};
+use crate::model::{ConversationId, Counts, Day, Problem, Role, Setup, Unreadable};
 
 pub mod entry;
 
@@ -95,6 +95,7 @@ struct Bad {
     day: Day,
     version: Option<String>,
     field: String,
+    problem: Problem,
 }
 
 impl Found {
@@ -171,13 +172,14 @@ fn read_lines(mut reader: impl BufRead, path: &Path, source: &Source) -> io::Res
                 found.plugins.extend(plugins);
             }
             // The session is still writing this line.
-            Entry::Bad(bad) if bad.field == "line" && !is_finished => {}
+            Entry::Bad(bad) if bad.problem == Problem::InvalidJson && !is_finished => {}
             Entry::Bad(bad) => found.bad.push(Bad {
                 message_id: bad.message_id,
                 id: bad.id.unwrap_or_else(|| named_by(path)),
                 day: bad.time.map_or(last_day, day_of),
                 version: bad.version,
                 field: bad.field,
+                problem: bad.problem,
             }),
             Entry::Other => {}
         }
@@ -285,7 +287,7 @@ fn merge(
             continue;
         }
         if let Some(bad) = copies.iter().min_by_key(|copy| rank(&copy.id.session)) {
-            let key = (&bad.id, bad.day, &bad.version, &bad.field);
+            let key = (&bad.id, bad.day, &bad.version, &bad.field, bad.problem);
             *unreadable.entry(key).or_default() += 1;
         }
     }
@@ -303,11 +305,12 @@ fn merge(
         };
         conversation(&mut conversations, id).totals = totals(responses, &prompts, time_zone);
     }
-    for ((id, day, version, field), count) in unreadable {
+    for ((id, day, version, field, problem), count) in unreadable {
         let unreadable = Unreadable {
             day,
             version: version.clone(),
             field: field.clone(),
+            problem,
             count,
         };
         conversation(&mut conversations, id)
@@ -460,14 +463,13 @@ mod tests {
         })
     }
 
-    fn with_output(mut line: Value, output: u64) -> Value {
-        line["message"]["usage"]["output_tokens"] = json!(output);
+    fn with_output(mut line: Value, output: impl Into<Value>) -> Value {
+        line["message"]["usage"]["output_tokens"] = output.into();
         line
     }
 
-    fn without_output(mut line: Value) -> Value {
-        line["message"]["usage"]["output_tokens"] = json!(null);
-        line
+    fn without_output(line: Value) -> Value {
+        with_output(line, Value::Null)
     }
 
     fn with(mut line: Value, key: &str, value: &str) -> Value {
@@ -692,6 +694,7 @@ mod tests {
             day: day("2026-03-04"),
             version: None,
             field: "line".into(),
+            problem: Problem::InvalidJson,
             count: 1,
         };
         assert_eq!(find(&scan, "s1", None).unreadable, [expected]);
@@ -798,6 +801,7 @@ mod tests {
                 day: day("2026-03-04"),
                 version: Some("2.0.1".into()),
                 field: "usage.output_tokens".into(),
+                problem: Problem::Missing,
                 count: 1,
             };
             assert_eq!(unreadable(&scan), [expected]);
@@ -805,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_responses_are_counted_per_day_version_and_field() {
+    fn unreadable_responses_are_counted_per_day_version_field_and_problem() {
         let dir = tempdir().unwrap();
         let bad = |id, time| without_output(response(id, time));
         let entries = [
@@ -813,11 +817,39 @@ mod tests {
             bad("m2", "2026-03-04T11:00:00Z"),
             bad("m3", "2026-03-05T10:00:00Z"),
             with(bad("m4", "2026-03-05T10:00:00Z"), "version", "2.0.2"),
+            with_output(response("m5", "2026-03-05T10:00:00Z"), "30"),
+            with_output(response("m6", "2026-03-05T10:00:00Z"), 1e20),
         ];
         write(&dir, "s1.jsonl", lines(&entries));
         let scan = scan_dir(&dir);
-        let counts: Vec<u64> = unreadable(&scan).iter().map(|u| u.count).collect();
-        assert_eq!(counts, [2, 1, 1]);
+        let unreadable = unreadable(&scan);
+        let counts: Vec<_> = unreadable.iter().map(|u| (u.problem, u.count)).collect();
+        assert_eq!(
+            counts,
+            [
+                (Problem::Missing, 2),
+                (Problem::Missing, 1),
+                (Problem::WrongType, 1),
+                (Problem::TooLarge, 1),
+                (Problem::Missing, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn unreadable_message_with_two_problems_does_not_depend_on_the_order_of_the_files() {
+        let with = |output| lines(&[with_output(response("m1", "2026-03-04T10:00:00Z"), output)]);
+        for (first, second) in [("a.jsonl", "b.jsonl"), ("b.jsonl", "a.jsonl")] {
+            let dir = tempdir().unwrap();
+            write(&dir, first, with(json!(1e20)));
+            write(&dir, second, with(json!("30")));
+            let scan = scan_dir(&dir);
+            let found: Vec<_> = unreadable(&scan)
+                .iter()
+                .map(|u| (u.problem, u.count))
+                .collect();
+            assert_eq!(found, [(Problem::WrongType, 1)]);
+        }
     }
 
     #[test]

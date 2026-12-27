@@ -128,7 +128,7 @@ usagedrift never uses the network. It keeps one file:
 | Linux | `$XDG_DATA_HOME/usagedrift/usage.db`, otherwise `~/.local/share/usagedrift/usage.db` |
 | Windows | `%LOCALAPPDATA%\usagedrift\usage.db` |
 
-The file holds totals of calls, prompts and tokens with their day, session and subagent ids, version, model, effort level, entry point and project. A project is stored as its folder name and a hash of its path. The file also holds plugin names and versions, and counts of unreadable entries. It holds no prompts, answers, file contents or full paths.
+The file holds totals of calls, prompts and tokens with their day, session and subagent ids, version, model, effort level, entry point and project. A project is stored as its folder name and a hash of its path. The file also holds plugin names and versions, and counts of unreadable entries by conversation, day, version, field and reason. It holds no prompts, answers, file contents or full paths.
 
 To delete it, remove its `usagedrift` folder. History from deleted logs is then gone.
 
@@ -140,7 +140,7 @@ Claude Code can change its log format with any version. usagedrift skips what it
 warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
 ```
 
-The warning goes on with a link and `Include:` lines. Please [open an issue](https://github.com/mircea-ene/usagedrift/issues/new) and paste it. It holds only versions, field names and counts. If more than 5% of the responses in the period are unreadable, nothing is confirmed or ruled out.
+The warning goes on with a link and `Include:` lines. Please [open an issue](https://github.com/mircea-ene/usagedrift/issues/new) and paste it. It holds only versions, field names, reasons and counts. If more than 5% of the responses in the period are unreadable, nothing is confirmed or ruled out.
 
 ## Build and test
 

@@ -150,6 +150,7 @@ enum WarningOut<'a> {
 struct DetailOut<'a> {
     version: Option<&'a str>,
     field: &'a str,
+    problem: &'static str,
     count: u64,
 }
 
@@ -272,10 +273,11 @@ fn warning_out(warning: &Warning) -> WarningOut<'_> {
             total: *total,
             details: details
                 .iter()
-                .map(|(version, field, count)| DetailOut {
-                    version: version.as_deref(),
-                    field,
-                    count: *count,
+                .map(|detail| DetailOut {
+                    version: detail.version.as_deref(),
+                    field: &detail.field,
+                    problem: detail.problem.name(),
+                    count: detail.count,
                 })
                 .collect(),
         },
@@ -350,7 +352,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::model::{Counts, Number};
+    use crate::model::{Counts, Number, Problem};
+    use crate::report::UnreadableDetail;
     use crate::report::samples::{jump, period};
 
     fn item(number: Number) -> Item {
@@ -380,7 +383,12 @@ mod tests {
                 Warning::Unreadable {
                     count: 212,
                     total: 9412,
-                    details: vec![(Some("2.1.350".into()), "usage.output_tokens".into(), 212)],
+                    details: vec![UnreadableDetail {
+                        version: Some("2.1.350".into()),
+                        field: "usage.output_tokens".into(),
+                        problem: Problem::Missing,
+                        count: 212,
+                    }],
                 },
                 Warning::SharedIds(3),
             ],
@@ -419,7 +427,8 @@ mod tests {
             "work": {"since": "2026-12-14", "prompts_per_day_before": 31.0, "prompts_per_day_after": 58.0},
             "warnings": [
                 {"kind": "unreadable", "count": 212, "total": 9412,
-                 "details": [{"version": "2.1.350", "field": "usage.output_tokens", "count": 212}]},
+                 "details": [{"version": "2.1.350", "field": "usage.output_tokens",
+                              "problem": "missing", "count": 212}]},
                 {"kind": "shared_ids", "count": 3}
             ]
         });
@@ -630,7 +639,14 @@ mod tests {
         r.warnings = vec![Warning::Unreadable {
             count: 1,
             total: 2,
-            details: vec![(None, "version".into(), 1)],
+            details: Problem::ALL
+                .map(|problem| UnreadableDetail {
+                    version: None,
+                    field: "version".into(),
+                    problem,
+                    count: 1,
+                })
+                .to_vec(),
         }];
         let v = parsed(&r);
         assert_eq!(
@@ -638,8 +654,12 @@ mod tests {
             json!({"since": "2026-12-14", "prompts_per_day_before": null, "prompts_per_day_after": null})
         );
         assert_eq!(
-            v["warnings"][0]["details"][0],
-            json!({"version": null, "field": "version", "count": 1})
+            v["warnings"][0]["details"],
+            json!(
+                ["missing", "wrong_type", "too_large", "invalid_json"].map(|problem| json!(
+                    {"version": null, "field": "version", "problem": problem, "count": 1}
+                ))
+            )
         );
     }
 

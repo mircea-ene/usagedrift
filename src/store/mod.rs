@@ -37,7 +37,8 @@ CREATE TABLE total(conversation INTEGER NOT NULL REFERENCES conversation ON DELE
   writes INTEGER NOT NULL, hour_writes INTEGER NOT NULL, reads INTEGER NOT NULL, output INTEGER NOT NULL);
 CREATE INDEX total_day ON total(day);
 CREATE TABLE unreadable(conversation INTEGER NOT NULL REFERENCES conversation ON DELETE CASCADE,
-  day TEXT NOT NULL, version TEXT, field TEXT NOT NULL, count INTEGER NOT NULL);
+  day TEXT NOT NULL, version TEXT, field TEXT NOT NULL, problem TEXT NOT NULL,
+  count INTEGER NOT NULL);
 CREATE TABLE plugin_seen(session TEXT NOT NULL, day TEXT NOT NULL, plugin TEXT NOT NULL,
   PRIMARY KEY(session, day, plugin));
 CREATE TABLE plugin_version(day TEXT NOT NULL, plugin TEXT NOT NULL, version TEXT);
@@ -292,8 +293,8 @@ fn insert_totals(
     }
 
     let mut insert = connection.prepare_cached(
-        "INSERT INTO unreadable(conversation, day, version, field, count)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO unreadable(conversation, day, version, field, problem, count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
     for entry in &conversation.unreadable {
         insert.execute(params![
@@ -301,6 +302,7 @@ fn insert_totals(
             entry.day.to_string(),
             entry.version,
             entry.field,
+            entry.problem.name(),
             integer(entry.count)?,
         ])?;
     }
@@ -360,7 +362,7 @@ mod tests {
 
     use super::*;
     use crate::logs::{Conversation, Key};
-    use crate::model::{ConversationId, Counts, Setup, Unreadable};
+    use crate::model::{ConversationId, Counts, Problem, Setup, Unreadable};
 
     const TODAY: Day = date(2026, 12, 27);
 
@@ -404,6 +406,7 @@ mod tests {
             day: TODAY,
             version: None,
             field: "line".into(),
+            problem: Problem::InvalidJson,
             count,
         }
     }
@@ -516,11 +519,15 @@ mod tests {
             ]]
         );
         assert_eq!(
-            rows(&store, "SELECT day, version, field, count FROM unreadable"),
+            rows(
+                &store,
+                "SELECT day, version, field, problem, count FROM unreadable"
+            ),
             [[
                 text("2026-12-27"),
                 Value::Null,
                 text("line"),
+                text("invalid_json"),
                 Value::Integer(2)
             ]]
         );

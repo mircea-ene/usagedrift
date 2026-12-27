@@ -516,6 +516,55 @@ fn token_counts_that_are_too_large_are_unreadable() {
 }
 
 #[test]
+fn unreadable_responses_are_listed_with_their_problem() {
+    let home = Home::with_history();
+    let bad = Session::new("bad", date(2026, 12, 21), "2.1.350");
+    let mut lines = bad.lines();
+    for (line, output) in lines[1..].iter_mut().zip([
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        json!("2000"),
+        json!("2000"),
+        json!(1e20),
+    ]) {
+        line["message"]["usage"]["output_tokens"] = output;
+    }
+    let mut text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    text += "{\"type\":\"assistant\",\"message\":{\n";
+    fs::write(home.logs().join("bad.jsonl"), text).unwrap();
+
+    let (_, warnings) = home.run(&[UNTIL]);
+    assert!(
+        warnings.ends_with(
+            "\
+         Include: version 2.1.350, field \"usage.output_tokens\" missing
+         Include: version 2.1.350, field \"usage.output_tokens\" wrong type
+         Include: unknown version, line is not valid JSON
+         Include: version 2.1.350, field \"usage.output_tokens\" too large
+"
+        ),
+        "{warnings}"
+    );
+    let output = |problem: &str, count: u64| {
+        json!({"version": "2.1.350", "field": "usage.output_tokens",
+               "problem": problem, "count": count})
+    };
+    assert_eq!(
+        home.json(&[UNTIL, "--json"])["warnings"],
+        json!([{
+            "kind": "unreadable", "count": 7, "total": 19,
+            "details": [
+                output("missing", 3),
+                output("wrong_type", 2),
+                {"version": null, "field": "line", "problem": "invalid_json", "count": 1},
+                output("too_large", 1),
+            ],
+        }])
+    );
+}
+
+#[test]
 fn warnings_go_to_standard_error() {
     let home = Home::with_history();
     let bad = Session::new("bad", date(2026, 12, 21), "2.1.350");
