@@ -635,12 +635,12 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 
 **Parallel with:** 19, 20
 
-**Files:** `Cargo.toml`, `dist-workspace.toml`, `.github/workflows/release.yml`, `.github/workflows/publish-crate.yml`, `docs/releasing.md`
+**Files:** `Cargo.toml`, `dist-workspace.toml`, `.github/workflows/release.yml`, `.github/workflows/publish-crate.yml`, `.github/workflows/publish-npm.yml`, `docs/releasing.md`
 
 - [ ] **Step 1:** Add the package metadata (description, license `MIT`, repository, readme, keywords, categories) and run `cargo publish --dry-run`. Expected: no errors.
-- [ ] **Step 2:** Set up `dist` 0.34 after its documentation: targets `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`; installers `shell`, `powershell`, `homebrew`, `npm`; tap `mircea-ene/homebrew-tap`; publish jobs `homebrew`, `npm`, `./publish-crate`. The release workflow runs only for version tags.
-- [ ] **Step 3:** `publish-crate.yml` is a reusable workflow that runs `cargo publish --locked` with the secret `CARGO_REGISTRY_TOKEN`.
-- [ ] **Step 4:** `docs/releasing.md` lists what only the owner can do: accounts on crates.io and npm, the `homebrew-tap` repository, the secrets `HOMEBREW_TAP_TOKEN`, `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN`, then the tag.
+- [ ] **Step 2:** Set up `dist` 0.34 after its documentation: targets `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`; installers `shell`, `powershell`, `homebrew`, `npm`; tap `mircea-ene/homebrew-tap`; publish jobs `homebrew`, `./publish-crate`, `./publish-npm`. The release workflow runs only for version tags.
+- [ ] **Step 3:** `publish-crate.yml` is a reusable workflow that runs `cargo publish --locked` with the secret `CARGO_REGISTRY_TOKEN`. `publish-npm.yml` publishes the npm package from the release with npm's trusted publishing (`id-token: write`, no stored token).
+- [ ] **Step 4:** `docs/releasing.md` lists what only the owner can do: accounts on crates.io and npm, the `homebrew-tap` repository, the secrets `HOMEBREW_TAP_TOKEN` and `CARGO_REGISTRY_TOKEN`, the first npm version by hand and then the trusted publisher on npm, and the tag.
 - [ ] **Step 5:** Run `dist plan` and build for this system with `dist build`. Expected: both succeed. Push no tag and publish nothing.
 - [ ] **Step 6:** Commit `Prepare releases`.
 
