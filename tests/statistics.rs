@@ -227,6 +227,8 @@ fn a_doubling_is_rarely_ruled_out() {
     let mut settings = with_jumps(&all, &[LN_2]);
     // All work moves to another project on the day of the doubling. This is halfway,
     // because after an earlier or later move only the days on one side of it are judged.
+    // The report does not name the day of such a move, but this test would count it, and
+    // the share would be above 8%.
     let first_day = DAYS / 2;
     settings.extend(all.iter().map(|&settings| History {
         jump: Some(Jump {
