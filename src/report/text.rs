@@ -15,7 +15,16 @@ const SHOWN_UNCONFIRMED: usize = 3;
 
 pub fn report(r: &Report) -> String {
     if r.calls == 0 {
-        return no_responses(r.period);
+        let unreadable = r
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::Unreadable { .. }));
+        let what = if unreadable {
+            "readable responses"
+        } else {
+            "responses"
+        };
+        return no_responses(what, r.period);
     }
     let Period { since, until } = r.period;
     let mut out = Out {
@@ -38,14 +47,17 @@ pub fn report(r: &Report) -> String {
     if let Some(work) = r.work
         && !r.items.iter().any(is_confirmed_rise)
     {
-        out.work(work);
+        let ruled_out = r.items.iter().any(|item| {
+            item.status == Status::NoLargeChange && item.number.metric != Metric::HourShare
+        });
+        out.work(work, ruled_out && !r.items.iter().any(is_rise));
     }
     out.text
 }
 
 pub fn versions(period: Period, rows: &[VersionRow]) -> String {
     if rows.is_empty() {
-        return no_responses(period);
+        return no_responses("responses", period);
     }
     let mut text = String::new();
     for (role, heading) in [(Role::Main, "Main session"), (Role::Subagent, "Subagents")] {
@@ -133,7 +145,9 @@ impl Out {
         } else {
             self.day(to)
         };
-        if (from.year(), from.month()) == (to.year(), to.month()) {
+        if from == to {
+            end
+        } else if (from.year(), from.month()) == (to.year(), to.month()) {
             format!("{} to {end}", from.day())
         } else {
             format!("{} to {end}", self.day(from))
@@ -226,8 +240,11 @@ impl Out {
 
     /// Says why the figures do not show the size of the jump.
     fn mix(&mut self, is_share: bool, jump: &Jump) {
+        // Without a value before, there is no ratio to compare with.
         let differs = if is_share {
             ((jump.after - jump.before) - jump.size).abs() > 0.05
+        } else if jump.before == 0.0 {
+            false
         } else {
             let apart = jump.after / jump.before / jump.size;
             apart.max(apart.recip()) > 1.1
@@ -240,7 +257,8 @@ impl Out {
             };
             self.line(
                 &format!(
-                    "  The averages differ from the {size} because the mix of projects changed too."
+                    "  The averages differ from the {size} because they are taken over all projects, \
+                     while the jump is measured within each project."
                 ),
                 2,
             );
@@ -252,13 +270,15 @@ impl Out {
             SameSetup::Size(size) => {
                 // The direction is only named if it is not that of the jump.
                 let size_text = if is_share {
+                    let points = points(size);
                     let direction = match (size < 0.0, jump.size < 0.0) {
                         (true, false) => " lower",
                         (false, true) => " higher",
                         _ => "",
                     };
-                    format!("{}{direction}", points(size))
-                } else if (size < 1.0) == (jump.size < 1.0) {
+                    let direction = if points == "0 points" { "" } else { direction };
+                    format!("{points}{direction}")
+                } else if (size < 1.0) == (jump.size < 1.0) || times(size) == "1.0 times" {
                     times(size)
                 } else {
                     factor(size)
@@ -370,26 +390,31 @@ impl Out {
         }
     }
 
-    fn work(&mut self, work: Work) {
+    /// The amount of work, with the explanations that are left if a rise is ruled out.
+    fn work(&mut self, work: Work, explain: bool) {
         let (Some(before), Some(after)) = (work.before, work.after) else {
             return;
         };
+        let (before, after) = (per_day(before), per_day(after));
+        let since = self.day(work.since);
         self.blank();
+        if !explain {
+            self.line(
+                &format!(
+                    "Prompts per active day, main session: {before} before {since}, {after} since"
+                ),
+                2,
+            );
+            return;
+        }
         self.line(
             "  If your limit still runs out faster, there are two explanations left:",
             2,
         );
-        let prompts = if per_day(before) == "1" {
-            "prompt"
-        } else {
-            "prompts"
-        };
+        let prompts = if before == "1" { "prompt" } else { "prompts" };
         self.line(
             &format!(
-                "    more work      {} {prompts} per active day before {}, {} since",
-                per_day(before),
-                self.day(work.since),
-                per_day(after)
+                "    more work      {before} {prompts} per active day before {since}, {after} since"
             ),
             19,
         );
@@ -400,36 +425,30 @@ impl Out {
     }
 
     fn unreadable(&mut self, unread: u64, total: u64, details: &[(Option<String>, String, u64)]) {
-        let version_name = |version: &Option<String>| match version {
-            Some(version) => clean(version),
-            None => "unknown version".to_string(),
-        };
-        let mut versions: Vec<&Option<String>> = Vec::new();
+        let mut versions: Vec<String> = Vec::new();
+        let mut unknown = false;
         for (version, _, _) in details {
-            if !versions.contains(&version) {
-                versions.push(version);
+            match version.as_deref().map(clean) {
+                Some(version) if !versions.contains(&version) => versions.push(version),
+                Some(_) => {}
+                None => unknown = true,
             }
         }
-        let known: Vec<String> = versions
-            .iter()
-            .filter_map(|v| v.as_deref())
-            .map(clean)
-            .collect();
-        let mut names = Vec::new();
-        match known.as_slice() {
-            [] => {}
-            [one] => names.push(format!("version {one}")),
-            several => names.push(format!("versions {}", list(several))),
+        let noun = match versions.len() {
+            0 => "",
+            1 => "version ",
+            _ => "versions ",
+        };
+        if unknown {
+            versions.push("an unknown version".to_string());
         }
-        if versions.contains(&&None) {
-            names.push(version_name(&None));
-        }
+        let all = if unread == 1 { "" } else { "all " };
         self.line(
             &format!(
-                "warning: {} of {} could not be read, all from {}.",
+                "warning: {} of {} could not be read, {all}from {noun}{}.",
                 thousands(unread),
                 count(total, "response"),
-                list(&names)
+                list(&versions)
             ),
             9,
         );
@@ -439,8 +458,8 @@ impl Out {
 ";
         for (version, field, _) in details {
             let version = match version {
-                Some(_) => format!("version {}", version_name(version)),
-                None => version_name(version),
+                Some(version) => format!("version {}", clean(version)),
+                None => "unknown version".to_string(),
             };
             let problem = if field == "line" {
                 "line is not valid JSON".to_string()
@@ -501,16 +520,21 @@ fn table(rows: &[&VersionRow]) -> String {
         .collect()
 }
 
-fn no_responses(period: Period) -> String {
+fn no_responses(what: &str, period: Period) -> String {
     let out = Out {
         text: String::new(),
         until: period.until,
     };
-    format!(
-        "No responses found between {} and {}.\n",
-        out.day(period.since),
-        full_date(period.until)
-    )
+    let days = if period.since == period.until {
+        format!("on {}", full_date(period.until))
+    } else {
+        format!(
+            "between {} and {}",
+            out.day(period.since),
+            full_date(period.until)
+        )
+    };
+    format!("No {what} found {days}.\n")
 }
 
 fn full_date(day: Day) -> String {
@@ -518,21 +542,41 @@ fn full_date(day: Day) -> String {
 }
 
 fn is_confirmed_rise(item: &Item) -> bool {
-    item.status == Status::Confirmed
-        && item.jump.as_ref().is_some_and(|jump| {
-            let no_change = match item.number.metric {
-                Metric::HourShare => 0.0,
-                _ => 1.0,
-            };
-            jump.size > no_change
-        })
+    item.status == Status::Confirmed && is_rise(item)
 }
 
-/// Names come from log files, so they must not control the terminal.
+fn is_rise(item: &Item) -> bool {
+    item.jump.as_ref().is_some_and(|jump| {
+        let no_change = match item.number.metric {
+            Metric::HourShare => 0.0,
+            _ => 1.0,
+        };
+        jump.size > no_change
+    })
+}
+
+/// Names come from log files, so they must not control the terminal or reorder the text.
 fn clean(name: &str) -> String {
     name.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| {
+            if c.is_control() || is_invisible(c) {
+                '?'
+            } else {
+                c
+            }
+        })
         .collect()
+}
+
+/// Format characters and line separators of Unicode, which `is_control` leaves out.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+        | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
+        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}'
+        | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
 /// "a", "a and b" or "a, b and c".
@@ -579,7 +623,9 @@ fn figure(value: f64) -> String {
 
 /// As in the version table: 950, 8.3k, 337k, 1.2M.
 fn short(value: f64) -> String {
-    if value < 999.5 {
+    if value > 0.0 && value < 0.5 {
+        "<1".to_string()
+    } else if value < 999.5 {
         format!("{value:.0}")
     } else if value < 99_950.0 {
         format!("{:.1}k", value / 1e3)
@@ -593,7 +639,10 @@ fn short(value: f64) -> String {
 fn per_day(prompts: f64) -> String {
     if prompts < 9.95 {
         let text = format!("{prompts:.1}");
-        text.strip_suffix(".0").unwrap_or(&text).to_string()
+        match text.strip_suffix(".0").unwrap_or(&text) {
+            "0" if prompts > 0.0 => "<0.1".to_string(),
+            text => text.to_string(),
+        }
     } else {
         thousands(prompts.round() as u64)
     }
@@ -611,7 +660,14 @@ fn points(difference: f64) -> String {
 
 /// A factor without its direction: a drop to a half is "2.0 times" too.
 fn times(size: f64) -> String {
-    format!("{:.1} times", size.max(size.recip()))
+    let ratio = format!("{:.1}", size.max(size.recip()));
+    match ratio.split_once('.') {
+        Some((whole, tenth)) => format!(
+            "{}.{tenth} times",
+            whole.parse().map_or_else(|_| whole.to_string(), thousands)
+        ),
+        None => format!("{ratio} times"),
+    }
 }
 
 fn factor(size: f64) -> String {
@@ -1000,7 +1056,7 @@ warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
         assert_short_lines(&text);
 
         let text = unreadable(&[(None, "line")]);
-        assert!(text.contains("all from unknown version."));
+        assert!(text.contains("all from an unknown version."));
         assert!(text.contains("Include: unknown version, line is not valid JSON\n"));
     }
 
@@ -1048,11 +1104,13 @@ warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
 
     #[test]
     fn the_mix_line_needs_averages_that_do_not_match_the_size() {
-        let line = "  The averages differ from the 1.8 times because the mix of projects changed\n  too.\n";
+        let line = "  The averages differ from the 1.8 times because they are taken over all\n  \
+                    projects, while the jump is measured within each project.\n";
         let with_after = |after| jump_text(|j| j.after = after);
         assert!(!with_after(7400.0 * 1.8 * 1.09).contains("averages differ"));
         assert!(with_after(7400.0 * 1.8 * 1.11).contains(line));
         assert!(with_after(7400.0 * 1.8 / 1.11).contains(line));
+        assert!(!jump_text(|j| j.before = 0.0).contains("averages differ"));
     }
 
     #[test]
@@ -1227,32 +1285,143 @@ NO RISE OF 2 TIMES OR MORE until 20 December
         assert!(text.contains("since about 2 January (30 December 2025 to 3 January)\n"));
     }
 
+    fn with_work(items: Vec<Item>, w: Option<Work>) -> String {
+        let mut r = sample(items);
+        r.work = w;
+        report(&r)
+    }
+
+    const EXPLANATIONS: &str = "two explanations left";
+    const PROMPTS: &str =
+        "\nPrompts per active day, main session: 31 before 14 December, 58 since\n";
+
     #[test]
-    fn work_needs_no_confirmed_rise_and_both_figures() {
-        let has_work = |items: Vec<Item>, w: Option<Work>| {
-            let mut r = sample(items);
-            r.work = w;
-            report(&r).contains("more work")
-        };
+    fn the_explanations_need_no_rise_and_a_ruled_out_one() {
         let both = work(Some(31.0), Some(58.0));
-        let drop = Jump {
+        let flat = || item(Role::Main, Metric::Output, Status::NoLargeChange);
+        let drop = || Jump {
             size: 0.5,
             ..jump()
         };
-        assert!(has_work(
-            vec![with_jump(Status::NotConfirmed, jump())],
-            both
+        for items in [
+            vec![flat()],
+            vec![flat(), with_jump(Status::Confirmed, drop())],
+            vec![flat(), with_jump(Status::NotConfirmed, drop())],
+        ] {
+            let text = with_work(items, both);
+            assert!(text.contains(EXPLANATIONS), "{text}");
+            assert!(!text.contains("Prompts per active day"), "{text}");
+        }
+
+        let share = item(Role::Main, Metric::HourShare, Status::NoLargeChange);
+        for items in [
+            vec![share],
+            all(Status::NotEnoughData),
+            vec![flat(), with_jump(Status::NotConfirmed, jump())],
+        ] {
+            let text = with_work(items, both);
+            assert!(!text.contains(EXPLANATIONS), "{text}");
+            assert!(text.ends_with(PROMPTS), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_rise_named_without_figures_is_still_a_rise() {
+        let mut items = vec![item(Role::Main, Metric::Output, Status::NoLargeChange)];
+        for strength in [4.0, 3.0, 2.0] {
+            let drop = Jump {
+                size: 0.5,
+                strength,
+                ..jump()
+            };
+            items.push(with_jump(Status::NotConfirmed, drop));
+        }
+        let rise = Jump {
+            strength: 1.0,
+            ..jump()
+        };
+        items.push(with_jump(Status::NotConfirmed, rise));
+        let text = with_work(items, work(Some(31.0), Some(58.0)));
+        assert!(!text.contains(EXPLANATIONS), "{text}");
+    }
+
+    #[test]
+    fn work_is_left_out_after_a_confirmed_rise_or_without_both_figures() {
+        let has_work = |items, w| with_work(items, w).contains("per active day");
+        let rise = vec![with_jump(Status::Confirmed, jump())];
+        assert!(!has_work(rise, work(Some(31.0), Some(58.0))));
+        for items in [all(Status::NoLargeChange), all(Status::NotEnoughData)] {
+            assert!(!has_work(items.clone(), work(None, Some(58.0))));
+            assert!(!has_work(items, work(Some(31.0), None)));
+        }
+    }
+
+    #[test]
+    fn a_size_that_rounds_to_no_change_has_no_direction() {
+        let text = jump_text(|j| j.same_setup = SameSetup::Size(0.97));
+        assert!(text.contains("With the same model and effort: 1.0 times\n"));
+
+        for size in [-0.001, 0.001] {
+            let mut j = jump();
+            (j.size, j.before, j.after) = (if size < 0.0 { 0.3 } else { -0.3 }, 0.5, 0.8);
+            j.same_setup = SameSetup::Size(size);
+            let mut i = with_jump(Status::Confirmed, j);
+            i.number.metric = Metric::HourShare;
+            assert!(body(vec![i]).contains("With the same model and effort: 0 points\n"));
+        }
+    }
+
+    #[test]
+    fn unreadable_entries_of_known_and_unknown_versions_form_one_list() {
+        let text = unreadable(&[(Some("1"), "model"), (None, "model"), (Some("2"), "model")]);
+        assert!(
+            text.replace("\n         ", " ")
+                .contains("all from versions 1, 2 and an unknown version.")
+        );
+        assert!(text.contains("Include: unknown version, field \"model\" missing\n"));
+    }
+
+    #[test]
+    fn one_unreadable_response_is_not_all() {
+        let text = warnings(&[Warning::Unreadable {
+            count: 1,
+            total: 9412,
+            details: vec![(Some("2.1.350".into()), "model".into(), 1)],
+        }]);
+        assert!(text.starts_with(
+            "warning: 1 of 9,412 responses could not be read, from version 2.1.350.\n"
         ));
-        assert!(has_work(vec![with_jump(Status::Confirmed, drop)], both));
-        assert!(!has_work(vec![with_jump(Status::Confirmed, jump())], both));
-        assert!(!has_work(
-            all(Status::NoLargeChange),
-            work(None, Some(58.0))
-        ));
-        assert!(!has_work(
-            all(Status::NoLargeChange),
-            work(Some(31.0), None)
-        ));
+    }
+
+    #[test]
+    fn no_readable_calls() {
+        let mut r = sample(all(Status::NotEnoughData));
+        r.calls = 0;
+        r.warnings = vec![
+            Warning::SharedIds(1),
+            Warning::Unreadable {
+                count: 2,
+                total: 2,
+                details: vec![],
+            },
+        ];
+        assert_eq!(
+            report(&r),
+            "No readable responses found between 29 September and 27 December 2026.\n"
+        );
+    }
+
+    #[test]
+    fn a_period_of_one_day_shows_the_day_once() {
+        let day = date(2026, 12, 27);
+        let mut r = sample(vec![]);
+        r.period = Period {
+            since: day,
+            until: day,
+        };
+        assert!(report(&r).starts_with("usagedrift: 27 December 2026\n"));
+        r.calls = 0;
+        assert_eq!(report(&r), "No responses found on 27 December 2026.\n");
     }
 
     #[test]
@@ -1269,6 +1438,10 @@ NO RISE OF 2 TIMES OR MORE until 20 December
     fn control_characters_in_names_are_replaced() {
         let text = jump_text(|j| j.changes = vec![Change::PluginAdded("a\u{1b}[2J\nb".into())]);
         assert!(text.contains("plugin    a?[2J?b added\n"));
+        let text = jump_text(|j| {
+            j.changes = vec![Change::PluginAdded("a\u{202e}b\u{200b}c\u{2028}d".into())]
+        });
+        assert!(text.contains("plugin    a?b?c?d added\n"));
         let text = unreadable(&[(Some("1\r"), "a\tb")]);
         assert!(text.contains("version 1?, field \"a?b\""));
     }
@@ -1285,6 +1458,22 @@ NO RISE OF 2 TIMES OR MORE until 20 December
             (1_234_567.0, "1,230,000"),
         ] {
             assert_eq!(figure(value), expected);
+        }
+    }
+
+    #[test]
+    fn large_ratios_have_thousands_separators() {
+        assert_eq!(times(1234.56), "1,234.6 times");
+        assert_eq!(times(1.0 / 2000.0), "2,000.0 times");
+    }
+
+    #[test]
+    fn small_values_are_not_shown_as_zero() {
+        for (value, expected) in [(0.0, "0"), (0.2, "<1"), (0.6, "1")] {
+            assert_eq!(short(value), expected);
+        }
+        for (value, expected) in [(0.0, "0"), (0.02, "<0.1"), (0.06, "0.1")] {
+            assert_eq!(per_day(value), expected);
         }
     }
 
