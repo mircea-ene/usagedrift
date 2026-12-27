@@ -2,6 +2,8 @@
 
 A command-line tool that finds the day your Claude Code usage changed, and what else changed with it.
 
+![Part of a report from made-up data: cache writes per call are 1.8 times higher since about 25 November, and the Claude Code version changed around that day](docs/images/report.png)
+
 > In development. There is no release yet, so you install it from source, and it can still change.
 
 ## What it does
