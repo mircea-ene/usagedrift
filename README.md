@@ -1,4 +1,4 @@
-# usagedrift
+# <img src="docs/images/logo.svg" width="44" align="absmiddle" alt=""> usagedrift
 
 A command-line tool that finds the day your Claude Code usage changed, and what else changed with it.
 
