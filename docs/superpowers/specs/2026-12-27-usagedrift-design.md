@@ -36,6 +36,9 @@ Decided by the user:
 | False alarms | At most 1 in 20 reports, over all numbers and days together, if the work has no long phases. With long phases the simulation showed up to 11% |
 | Thin data | Show the figures, marked "not confirmed" |
 | No change | Say it only if a rise of 2 times or more is ruled out |
+| Figures | Next to the size of a jump stand the plain averages over all projects. If they do not match the size, a line says why |
+| `sync` | Silent about unreadable entries. The next report shows them |
+| Work | If nothing rose, prompts per active day in the last 14 days and before |
 | Several jumps | The clearest one per number. `--since` and `--until` help to look for others |
 | Day | Best day plus a range |
 | Period | Last 90 days by default |
@@ -128,7 +131,7 @@ usagedrift: 29 September to 27 December 2026
 
 CONFIRMED  Cache writes per call, main session: 1.8 times higher
   since about 13 December (11 to 15 December)
-  7,400 before, 13,300 after
+  7,400 before, 13,300 after, over all projects
   With the same model and effort: 1.7 times
 
   Changed around that day:
@@ -153,7 +156,7 @@ A jump that is not confirmed keeps its figures:
 ```text
 NOT CONFIRMED  Cache writes per call, main session: 1.8 times higher
   since about 13 December (6 to 13 December)
-  7,400 before, 13,700 after
+  7,400 before, 13,700 after, over all projects
   Why not confirmed: 14 active days, 60 needed. Only one project has data
   before and after.
 ```
@@ -169,6 +172,8 @@ NO RISE OF 2 TIMES OR MORE in any number until 17 December
 ```
 
 The brief suggested "your tokens did not change, so the cause is not on this machine". That would be wrong when someone simply works more, so the report shows the amount of work next to it.
+
+The size of a jump compares days within the same project, while the figures are plain averages over all projects, so that they can be checked with `usagedrift versions`. If the two differ by more than 1.1 times (5 points for the share), this line follows: "The averages differ from the 1.8 times because the mix of projects changed too."
 
 Possible reasons for "not confirmed", each with its figures:
 
@@ -246,10 +251,11 @@ One package with a library and a small binary. Each part can be tested alone:
 - Entries with the model `<synthetic>` and API error messages are left out.
 - From each response: message id, session id, agent id, time, version, model, effort, entry point, working folder, and the token counts with 5-minute and 1-hour cache writes separate.
 - A response with an agent id belongs to a subagent, any other to the main session.
-- A prompt in the main session is a user entry that is not a tool result, not marked as meta or as a summary, and either has no origin or comes from a human. Messages from other sessions also count, although they are marked as meta. Prompts are counted once per entry id. Each started subagent counts as one prompt.
+- A prompt in the main session is a user entry that is not a tool result, not marked as meta or as a summary, and either has no origin or comes from a human. Messages from other sessions also count, although they are marked as meta. Prompts are counted once per entry id. Each started subagent counts as one prompt. A prompt belongs to the first response that follows it in the same conversation, and takes its day, project, model and effort from there. A prompt without a response is left out.
 - The project is the repository of the working folder: the nearest parent with a `.git`. A linked worktree counts as its main repository. If the folder no longer exists, the path without its worktree part counts (`.claude/worktrees/<name>`, `.superpowers/worktrees/<name>`, `.worktrees/<name>`). The store keeps the last folder name, plus a hash of the full path to tell two folders with the same name apart.
 - The first project found for a working folder is kept, so deleting or moving the folder later does not create a new project. Two separate clones of one repository count as two projects.
 - Plugins are taken from the names in skill listings, such as `plugin:skill`. Plugins without skills are missing there. The list of installed plugins with their versions is saved on every run, so plugin updates are known only from the first run on.
+- If the lines of one response differ in their token counts, the line with the largest output counts.
 - A missing version, model or token count makes a response unreadable. A missing effort or entry point is stored as unknown. A cut-off last line is ignored without a warning, because the session may still be running.
 
 ### Store
@@ -258,7 +264,7 @@ Location: `~/Library/Application Support/usagedrift/usage.db` on macOS, `$XDG_DA
 
 - One row holds the totals for one conversation (main session or a single subagent), day, project, version, model, effort and entry point.
 - For each conversation, the new totals replace the stored ones if they contain at least as many responses. Running twice changes nothing, and deleted logs do not remove history.
-- Copied sessions: in the logs checked, a copied response always keeps the session id of the original, so it is never credited to the copy. If one message id does appear under two session ids, it counts for the session that is already stored, otherwise for the one with the earlier first response, and the report warns. If a future log format gives copies a new session id, a session whose original log was deleted before the copy was read could be counted twice. The local check looks for this case.
+- Copied sessions: in the logs checked, a copied response always keeps the session id of the original, so it is never credited to the copy. If one message id does appear under two session ids, it counts for the session that is already stored, otherwise for the one with the earlier first response, and the report warns. If a future log format gives copies a new session id, a session whose original log was deleted before the copy was read could be counted twice. The local check looks for this case. The store does not keep message ids.
 - Another table links hashed working folders to projects.
 - Other tables hold plugins per session and day, installed plugin versions per day, and unreadable entries per conversation, day and version.
 - The store contains no prompts, answers, file contents or full paths.
@@ -282,7 +288,7 @@ A project's day needs at least 5 calls to count. Calls per prompt also needs a p
 1. For every possible split between two active days, fit one average per project and one common jump together. The size of the jump therefore comes only from changes within projects, also when projects are unevenly spread over time.
 2. The strength of a split is the size divided by its standard error.
 3. A split needs enough data: the sum over all projects of `before × after / (before + after)`, counted in days, must be at least 2.5. That equals 5 days before and 5 after in one project. The strongest valid split is the candidate.
-4. Shuffle the order of whole days 1,999 times. All numbers, both roles and all projects of a day stay together. Each time, fit all splits again and note the strongest one over all numbers.
+4. Shuffle the order of whole days 1,999 times. All numbers, both roles and all projects of a day stay together. Each time, fit all splits again and note the strongest one over all numbers with at least 60 active days. Numbers with fewer days form a group of their own, because a few days can produce extreme values and would hide real jumps in the others.
 5. The jump must be stronger than 95% of these. This keeps the limit of 1 in 20 for the whole report.
 6. The number must have at least 60 active days.
 7. At least two projects with 3 or more days before and after must show the jump in the same direction and with at least half its size.
