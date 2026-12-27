@@ -42,7 +42,8 @@ pub(super) struct Split {
     pub strength: f64,
 }
 
-/// The size of a jump on this day, `None` if no group has cells before and after.
+/// The size of a jump on this day, `None` if the weight is below 1. A weight of 1
+/// equals 2 days before and 2 after in one group.
 pub fn size_at(cells: &[Cell], first_after: usize) -> Option<f64> {
     let p = prepare(cells);
     let mut before = vec![0; p.group_sizes.len()];
@@ -60,7 +61,7 @@ pub fn size_at(cells: &[Cell], first_after: usize) -> Option<f64> {
         .filter(|d| d.day >= first_after)
         .map(|d| d.residual)
         .sum();
-    (weight > 0.0).then_some(after / weight)
+    (weight >= 1.0).then_some(after / weight)
 }
 
 pub(super) fn prepare(cells: &[Cell]) -> Prepared {
@@ -360,7 +361,10 @@ mod tests {
                 assert_close(split.rss, rss);
                 assert_close(split.error, error);
                 assert_eq!(split.strength, split.size.abs() / split.error);
-                assert_close(size_at(&cells, day).unwrap(), size);
+                match size_at(&cells, day) {
+                    Some(same) => assert_close(same, size),
+                    None => assert!(split.weight < 1.0),
+                }
                 compared += 1;
             }
             assert_eq!(found.next(), None);
@@ -435,7 +439,20 @@ mod tests {
     fn too_few_values_for_an_error_give_no_splits() {
         let cells = [cell(0, 0, 1.0), cell(1, 0, 2.0)];
         assert_eq!(splits(&prepare(&cells), &same_order(2), 0.0), []);
-        assert_eq!(size_at(&cells, 1), Some(1.0));
+    }
+
+    #[test]
+    fn a_size_needs_a_weight_of_one() {
+        // Two days before and two after weigh exactly 1, one and three weigh 3/4.
+        let cells = [0, 1, 2, 3].map(|day| cell(day, 0, if day < 2 { 1.0 } else { 2.0 }));
+        assert_eq!(size_at(&cells, 1), None);
+        assert_eq!(size_at(&cells, 2), Some(1.0));
+        assert_eq!(size_at(&cells, 3), None);
+
+        // One day before and one after weigh 1/2, also if the group has a gap.
+        let two = [(0, 0), (1, 0), (0, 1), (3, 1)].map(|(day, group)| cell(day, group, day as f64));
+        assert_eq!(size_at(&two[..2], 1), None);
+        assert_eq!(size_at(&two, 1), Some(2.0));
     }
 
     #[test]
