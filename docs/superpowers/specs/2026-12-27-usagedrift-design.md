@@ -109,7 +109,7 @@ A second simulation looked at a doubling in only one of several projects (600 hi
 | Numbers without a change that are ruled out, all projects together | 53% | 62% | 64% | 65% |
 | The same, every project tested on its own | 53% | 45% | 24% | 17% |
 
-With other schedules and lengths, a doubling in a tested project was ruled out in at most 6.2% of the histories. The strong statement is rare with several projects, because a project with 15 to 25 days can often not be told apart from one that doubled. The report therefore shows both levels. The 1-hour share was not part of this simulation.
+With other schedules and lengths, a doubling in a tested project was ruled out in at most 6.2% of the histories. The strong statement is rare with several projects, because a project with 15 to 25 days can often not be told apart from one that doubled. The report therefore shows both levels. The weaker statement then appears on a named day, although only one project doubled, on average in 19% (2 projects), 35% (3) and 40% (6) of the histories (1,500 per case). The 1-hour share was not part of this simulation.
 
 ## What the user sees
 
