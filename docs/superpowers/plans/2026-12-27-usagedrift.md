@@ -6,7 +6,7 @@
 
 **Architecture:** One Rust package with a library and a small binary. Data flows one way: log files, `logs`, `store` (SQLite), `series`, `detect` (statistics only), `context`, `report`. Task 1 creates every module with its final types and `todo!()` bodies, so later tasks can be built at the same time without touching the same files.
 
-**Tech Stack:** Rust 2024, clap, serde, rusqlite with SQLite built in, jiff, rayon, sha2, thiserror; dist for releases.
+**Tech Stack:** Rust 2024, clap, serde, rusqlite with SQLite built in, jiff, rayon, sha2, thiserror.
 
 **Spec:** `docs/superpowers/specs/2026-12-27-usagedrift-design.md`. Read it together with your task. Where a task quotes no text or value, the spec has it.
 
@@ -640,6 +640,8 @@ pub(super) fn range(splits: &[Split], best: &Split, cells: usize) -> (usize, usi
 - [ ] **Step 5:** Commit `Document usage and development`.
 
 ### Task 21: Release setup
+
+> Built and then removed: there are no releases until people use the tool. See "Release" in the design.
 
 **Parallel with:** 19, 20
 

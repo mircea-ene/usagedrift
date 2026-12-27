@@ -49,7 +49,7 @@ Decided by the user:
 | Store | SQLite, with totals per session and day |
 | Unreadable entries | Skip, count, warn, and ask the user to open an issue |
 | Commands | Report, `sync`, `versions` and `--json` |
-| Installation | GitHub Releases, Homebrew, crates.io and npm |
+| Installation | From the repository with `cargo install --git`. Packages follow only if people use the tool |
 | Proof | Made-up histories in CI, plus a local check on real logs that prints only counts |
 
 ## Approaches considered
@@ -442,16 +442,14 @@ Versions were checked on crates.io and in the documentation on 2026-12-27.
 | Hash of project paths | `sha2` 0.11 |
 | Errors | `thiserror` 2.0 |
 | Tests | `assert_cmd` 2.2, `tempfile` 3.27 |
-| Releases | `dist` 0.34 |
 
 The statistics and the random number generator are written in the project, because they are small and have to give the same result on every system. No `unsafe` code. The tool never uses the network.
 
 ## Release
 
 - CI runs tests, `clippy` and the format check on macOS, Linux and Windows.
-- `dist` builds binaries for macOS (Apple and Intel), Linux (x86-64 and ARM) and Windows (x86-64), with a shell and a PowerShell install script, a Homebrew formula and an npm package. Separate jobs publish to crates.io and npm. The npm job uses npm's trusted publishing instead of a stored token, because npm removes direct publishing with tokens in January 2027. The owner publishes the first npm version by hand.
-- Only the user can set this up: accounts on crates.io and npm, a public `homebrew-tap` repository, the access tokens for Homebrew and crates.io as secrets in the repository, and the trusted publisher on npm. Until then everything except publishing can be built and tested.
-- Nothing is published without the user's approval.
+- There are no releases for now. People install from the repository with `cargo install --git`, which needs Rust and a C compiler.
+- Packages for GitHub Releases, Homebrew, crates.io and npm were prepared and removed again before the first version. They come back if the repository shows that people use the tool.
 
 ## Assumptions
 
