@@ -248,6 +248,18 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_beyond_chance_needs_60_active_days() {
+        let finding = Finding {
+            active_days: 59,
+            ..finding(Some(candidate(LN_2)), None)
+        };
+        assert_eq!(
+            verdict(WRITES, &finding, false),
+            (Status::NotConfirmed, vec![Reason::FewDays { have: 59 }])
+        );
+    }
+
+    #[test]
     fn reasons_keep_the_order_of_the_enum() {
         let candidate = Candidate {
             two_groups: false,

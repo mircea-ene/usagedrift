@@ -161,7 +161,7 @@ mod tests {
         other.id.session = "t".into();
         let series = build(&[row(1, 7, 10, 100), other]);
 
-        assert_eq!(cells(&series, WRITES), [cell(0, 0, 26.0_f64.ln())]);
+        assert_eq!(cells(&series, WRITES), [cell(0, 0, 25.0_f64.ln_1p())]);
     }
 
     #[test]
@@ -169,7 +169,7 @@ mod tests {
         let series = build(&[row(1, 1, 4, 40), row(2, 1, 5, 50)]);
 
         assert_eq!(series.days, [date(2026, 1, 2)]);
-        assert_eq!(cells(&series, WRITES), [cell(0, 0, 11.0_f64.ln())]);
+        assert_eq!(cells(&series, WRITES), [cell(0, 0, 10.0_f64.ln_1p())]);
     }
 
     #[test]
@@ -182,9 +182,9 @@ mod tests {
         let series = build(&rows);
 
         for (metric, y) in [
-            (Metric::CacheWrites, 21.0_f64.ln()),
-            (Metric::CacheReads, 31.0_f64.ln()),
-            (Metric::Output, 41.0_f64.ln()),
+            (Metric::CacheWrites, 20.0_f64.ln_1p()),
+            (Metric::CacheReads, 30.0_f64.ln_1p()),
+            (Metric::Output, 40.0_f64.ln_1p()),
             (Metric::CallsPerPrompt, 2.5_f64.ln()),
             (Metric::HourShare, 0.25),
         ] {
@@ -211,8 +211,8 @@ mod tests {
             role: Role::Subagent,
             ..WRITES
         };
-        assert_eq!(cells(&series, WRITES), [cell(0, 0, 11.0_f64.ln())]);
-        assert_eq!(cells(&series, subagent), [cell(0, 0, 91.0_f64.ln())]);
+        assert_eq!(cells(&series, WRITES), [cell(0, 0, 10.0_f64.ln_1p())]);
+        assert_eq!(cells(&series, subagent), [cell(0, 0, 90.0_f64.ln_1p())]);
     }
 
     #[test]
@@ -244,9 +244,9 @@ mod tests {
         assert_eq!(
             cells_by_setup(&rows, WRITES, &[date(2026, 1, 1)]),
             [
-                cell(0, 0, 11.0_f64.ln()),
-                cell(0, 1, 31.0_f64.ln()),
-                cell(0, 2, 21.0_f64.ln()),
+                cell(0, 0, 10.0_f64.ln_1p()),
+                cell(0, 1, 30.0_f64.ln_1p()),
+                cell(0, 2, 20.0_f64.ln_1p()),
             ]
         );
     }

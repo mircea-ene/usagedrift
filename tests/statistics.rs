@@ -184,6 +184,7 @@ fn a_jump_in_one_of_two_projects_is_never_confirmed() {
         size: LN_3,
     });
     let one_project = History {
+        // The second one is added below.
         projects: 1,
         jump,
         ..STEADY[0]
