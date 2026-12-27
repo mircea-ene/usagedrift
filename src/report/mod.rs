@@ -120,13 +120,12 @@ pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) 
     let responses = || data.rows.iter().filter(|row| row.counts.calls > 0);
     let sessions: BTreeSet<&str> = responses().map(|row| row.id.session.as_str()).collect();
     let active: BTreeSet<Day> = responses().map(|row| row.day).collect();
-    let rose = items.iter().any(text::is_confirmed_rise);
     Report {
         period,
         active_days: active.len(),
         sessions: sessions.len() as u64,
         calls,
-        work: (!rose).then(|| work(&data.rows, &active, period.until)),
+        work: Some(work(&data.rows, &active, period.until)),
         items,
         warnings,
     }
@@ -284,6 +283,22 @@ mod tests {
         }
     }
 
+    /// Subagents of the same sessions, with values unlike the main session's.
+    fn add_subagents(data: &mut Data) {
+        let subagents: Vec<Row> = data
+            .rows
+            .iter()
+            .map(|row| {
+                let mut row = row.clone();
+                row.id.agent = Some("x".into());
+                row.counts.writes = 5000 * CALLS;
+                row.counts.hour_writes = 4500 * CALLS;
+                row
+            })
+            .collect();
+        data.rows.extend(subagents);
+    }
+
     fn built(data: &Data) -> Report {
         build(data, period(64), 0, &settings(99))
     }
@@ -318,7 +333,8 @@ mod tests {
 
     #[test]
     fn a_rise_is_confirmed_with_its_figures_and_the_version_change() {
-        let data = history([(1000, 50), (1800, 50)]);
+        let mut data = history([(1000, 50), (1800, 50)]);
+        add_subagents(&mut data);
         let report = built(&data);
         assert_shape(&report);
 
@@ -335,7 +351,7 @@ mod tests {
             writes as f64 / (rows.len() as u64 * CALLS) as f64
         };
         assert_eq!(jump.before, plain(&data.rows[..80]));
-        assert_eq!(jump.after, plain(&data.rows[80..]));
+        assert_eq!(jump.after, plain(&data.rows[80..128]));
         assert!(jump.changes.contains(&Change::Version {
             from: vec!["1.0.0".into()],
             to: vec!["2.0.0".into()],
@@ -345,12 +361,23 @@ mod tests {
             panic!("{:?}", jump.same_setup);
         };
         assert!((same - 1.8).abs() < 0.15, "{same}");
-        assert_eq!(report.work, None);
+        // The text leaves the line out after a confirmed rise, the report does not.
+        assert_eq!(
+            report.work,
+            Some(Work {
+                since: day(50),
+                before: Some(10.0),
+                after: Some(10.0),
+            })
+        );
+        assert!(!text::report(&report).contains("per active day"));
     }
 
     #[test]
     fn the_size_of_the_share_stays_a_difference() {
-        let report = built(&history([(1000, 20), (1000, 80)]));
+        let mut data = history([(1000, 20), (1000, 80)]);
+        add_subagents(&mut data);
+        let report = built(&data);
         assert_shape(&report);
 
         let jump = item(&report, Metric::HourShare).jump.as_ref().unwrap();
@@ -359,6 +386,28 @@ mod tests {
             panic!("{:?}", jump.same_setup);
         };
         assert!((same - 0.6).abs() < 0.01, "{same}");
+        assert!((jump.before - 0.2).abs() < 0.001, "{}", jump.before);
+        assert!((jump.after - 0.8).abs() < 0.001, "{}", jump.after);
+    }
+
+    #[test]
+    fn days_are_those_with_data_not_counted_from_the_start_of_the_period() {
+        let without_ten_days = |values| {
+            let mut data = history(values);
+            data.rows
+                .retain(|row| !(day(3)..day(13)).contains(&row.day));
+            data
+        };
+
+        let report = built(&without_ten_days([(1000, 50), (1800, 50)]));
+        let jump = item(&report, Metric::CacheWrites).jump.as_ref().unwrap();
+        assert_eq!(jump.since, day(40));
+        assert_eq!(jump.range, (day(40), day(40)));
+
+        // With 54 days, the splits for the bounds start on the 8th and end on the 48th.
+        let report = built(&without_ten_days([(1000, 50), (1000, 50)]));
+        let flat = item(&report, Metric::CacheReads);
+        assert_eq!(flat.judged, Some((day(17), day(57))));
     }
 
     #[test]
@@ -425,13 +474,16 @@ mod tests {
         };
         let mut agent = row(20, 1, "a", counts(100));
         agent.id.agent = Some("x".into());
-        // The last 14 days of 34 start on day 20.
+        let mut lone_agent = row(21, 1, "a", counts(100));
+        lone_agent.id.agent = Some("x".into());
+        // The last 14 days of 34 start on day 20. Day 21 has only a subagent.
         let mut data = Data {
             rows: vec![
                 row(0, 1, "a", counts(4)),
                 row(19, 1, "a", counts(2)),
                 row(20, 1, "a", counts(9)),
                 agent,
+                lone_agent,
             ],
             ..Data::default()
         };
@@ -441,7 +493,7 @@ mod tests {
             Some(Work {
                 since: day(20),
                 before: Some(3.0),
-                after: Some(9.0),
+                after: Some(4.5),
             })
         );
 

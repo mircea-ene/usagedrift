@@ -545,7 +545,7 @@ fn full_date(day: Day) -> String {
     day.strftime("%-d %B %Y").to_string()
 }
 
-pub(super) fn is_confirmed_rise(item: &Item) -> bool {
+fn is_confirmed_rise(item: &Item) -> bool {
     item.status == Status::Confirmed && is_rise(item)
 }
 
