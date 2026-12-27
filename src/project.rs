@@ -10,18 +10,12 @@ pub struct Project {
 }
 
 pub fn resolve(cwd: &Path) -> Project {
-    let start = if cwd.exists() {
+    let folder = if cwd.exists() {
         cwd
     } else {
         without_worktree_part(cwd)
     };
-    let found = if start.exists() {
-        repository(start)
-    } else {
-        start.to_path_buf()
-    };
-    // One spelling per folder, however it was reached.
-    let path = fs::canonicalize(&found).unwrap_or(found);
+    let path = repository(folder);
     let name = name(&path);
     Project { path, name }
 }
@@ -46,12 +40,32 @@ fn without_worktree_part(cwd: &Path) -> &Path {
     cwd
 }
 
-/// The repository `folder` is in, or `folder` itself if it is in none.
+/// The repository `folder` is in, or `folder` itself if it is in none. The
+/// folder may be gone. What still exists of the path gets one spelling,
+/// however it was reached, so that it matches before and after deletion.
 fn repository(folder: &Path) -> PathBuf {
-    let Some(root) = folder.ancestors().find(|dir| dir.join(".git").exists()) else {
+    // A path of another system would be looked up below the current folder.
+    if !folder.is_absolute() {
+        return folder.to_path_buf();
+    }
+    let Some(existing) = folder.ancestors().find(|dir| dir.exists()) else {
         return folder.to_path_buf();
     };
-    main_repository(root).unwrap_or_else(|| root.to_path_buf())
+    let canonical = canonical(existing.to_path_buf());
+    if let Some(root) = canonical.ancestors().find(|dir| dir.join(".git").exists()) {
+        return match main_repository(root) {
+            Some(main) => self::canonical(main),
+            None => root.to_path_buf(),
+        };
+    }
+    match folder.strip_prefix(existing) {
+        Ok(rest) if !rest.as_os_str().is_empty() => canonical.join(rest),
+        _ => canonical,
+    }
+}
+
+fn canonical(path: PathBuf) -> PathBuf {
+    fs::canonicalize(&path).unwrap_or(path)
 }
 
 /// The main repository, if `root` is a linked worktree. Its `.git` is a file
@@ -89,6 +103,12 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         (dir, root)
+    }
+
+    /// The temporary folder must not be inside a repository.
+    fn assert_outside_any_repository(path: &Path) {
+        let found = path.ancestors().find(|dir| dir.join(".git").exists());
+        assert_eq!(found, None, "set TMPDIR to a folder outside any repository");
     }
 
     fn folder(path: PathBuf) -> PathBuf {
@@ -163,8 +183,30 @@ mod tests {
     #[test]
     fn folder_without_a_repository_is_the_project() {
         let (_dir, root) = temp();
+        assert_outside_any_repository(&root);
         let plain = folder(root.join("plain"));
         assert_eq!(resolve(&plain), project(&plain, "plain"));
+    }
+
+    #[test]
+    fn deleted_subfolder_belongs_to_the_repository_above() {
+        let (_dir, root) = temp();
+        let main = repo(root.join("repo"));
+        for gone in ["src", "src/deep/er"] {
+            assert_eq!(resolve(&main.join(gone)), project(&main, "repo"), "{gone}");
+        }
+    }
+
+    #[test]
+    fn deleted_folder_without_a_repository_keeps_its_path() {
+        let (dir, root) = temp();
+        assert_outside_any_repository(&root);
+        let plain = folder(root.join("plain").join("sub"));
+        // Not canonical, as in a temporary folder reached through a link.
+        let cwd = dir.path().join("plain").join("sub");
+        assert_eq!(resolve(&cwd), project(&plain, "sub"));
+        fs::remove_dir_all(root.join("plain")).unwrap();
+        assert_eq!(resolve(&cwd), project(&plain, "sub"));
     }
 
     #[cfg(unix)]
@@ -175,6 +217,20 @@ mod tests {
         let link = root.join("link");
         std::os::unix::fs::symlink(&main, &link).unwrap();
         assert_eq!(resolve(&link), project(&main, "repo"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleted_folder_behind_a_link_has_the_same_path_as_before() {
+        let (_dir, root) = temp();
+        assert_outside_any_repository(&root);
+        let gone = folder(root.join("real").join("plain"));
+        let link = root.join("link");
+        std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
+        let before = resolve(&link.join("plain"));
+        fs::remove_dir(&gone).unwrap();
+        assert_eq!(resolve(&link.join("plain")), before);
+        assert_eq!(before, project(&gone, "plain"));
     }
 
     #[test]
