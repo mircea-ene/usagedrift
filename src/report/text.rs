@@ -44,7 +44,8 @@ pub fn report(r: &Report) -> String {
         && !r.items.iter().any(is_confirmed_rise)
     {
         let no_rise = !r.items.iter().any(is_rise);
-        out.work(work, no_rise && is_every_rise_ruled_out(&r.items));
+        let explain = no_rise && is_every_rise_ruled_out(&r.items);
+        out.work(work, explain, r.one_project);
     }
     out.text
 }
@@ -102,8 +103,8 @@ enum Level {
     AllTogether,
 }
 
-/// The level, and the first and last day between which a large change is ruled out.
-type Judged = (Level, (Day, Day));
+/// The first and last day between which a large change is ruled out.
+type Days = (Day, Day);
 
 struct Out {
     text: String,
@@ -343,7 +344,7 @@ impl Out {
     /// The numbers for which a large change is ruled out, by level and by the days
     /// they are judged between.
     fn judged(&mut self, items: &[Item], one_project: bool) {
-        let flat: Vec<(Number, Judged)> = items
+        let flat: Vec<(Number, Level, Days)> = items
             .iter()
             .filter(|item| item.status == Status::NoLargeChange)
             .filter_map(|item| {
@@ -352,21 +353,25 @@ impl Out {
                     true => Level::EveryProject,
                     false => Level::AllTogether,
                 };
-                Some((item.number, (level, item.judged?)))
+                Some((item.number, level, item.judged?))
             })
             .collect();
 
-        if let Some(&(_, judged)) = flat.first()
+        if let Some(&(_, level, days)) = flat.first()
             && flat.len() == Number::ALL.len()
-            && flat.iter().all(|&(_, other)| other == judged)
+            && flat.iter().all(|&(_, l, d)| (l, d) == (level, days))
         {
-            let comma = if judged.0 == Level::EveryProject {
+            let comma = if level == Level::EveryProject {
                 ","
             } else {
                 ""
             };
-            self.judged_heading(&format!("{NO_RISE} in any number{comma}"), judged);
-            if judged.0 == Level::AllTogether {
+            self.judged_heading(
+                &format!("{NO_RISE} in any number{comma}"),
+                level,
+                Some(days),
+            );
+            if level == Level::AllTogether {
                 self.line("  One project alone can still have risen.", 2);
             }
             return;
@@ -376,42 +381,56 @@ impl Out {
             (false, NO_RISE, "risen"),
             (true, "NO CHANGE OF 25 POINTS OR MORE", "changed"),
         ] {
-            let mut blocks: BTreeMap<Judged, Vec<Number>> = BTreeMap::new();
-            for &(number, judged) in &flat {
+            let mut levels: BTreeMap<Level, BTreeMap<Days, Vec<Number>>> = BTreeMap::new();
+            for &(number, level, days) in &flat {
                 if (number.metric == Metric::HourShare) == is_share {
-                    blocks.entry(judged).or_default().push(number);
+                    let by_days = levels.entry(level).or_default();
+                    by_days.entry(days).or_default().push(number);
                 }
             }
-            for (&judged, numbers) in &blocks {
-                self.judged_heading(heading, judged);
-                // Both roles have the same single share, so they fit on one line.
-                if is_share && numbers.len() == 2 {
-                    let share = metric_name(Metric::HourShare);
-                    self.line(&format!("  Main session, subagents: {share}"), 4);
-                } else {
-                    self.by_role(numbers);
+            for (level, by_days) in levels {
+                let shared = by_days.keys().next().filter(|_| by_days.len() == 1);
+                self.judged_heading(heading, level, shared.copied());
+                for (days, numbers) in &by_days {
+                    if shared.is_none() {
+                        let (first, last) = (self.day(days.0), self.day(days.1));
+                        self.line(&format!("  From {first} to {last}"), 4);
+                    }
+                    let indent = if shared.is_none() { 4 } else { 2 };
+                    // Both roles have the same single share, so they fit on one line.
+                    if is_share && numbers.len() == 2 {
+                        let share = metric_name(Metric::HourShare);
+                        self.line(&format!("  Main session, subagents: {share}"), 4);
+                    } else {
+                        self.by_role(numbers, indent);
+                    }
                 }
-            }
-            // The blocks of this level come last.
-            if blocks.keys().any(|&(level, _)| level == Level::AllTogether) {
-                let line = format!("  One project alone can still have {changed}.");
-                self.line(&line, 2);
+                if level == Level::AllTogether {
+                    let line = format!("  One project alone can still have {changed}.");
+                    self.line(&line, 2);
+                }
             }
         }
     }
 
-    fn judged_heading(&mut self, heading: &str, (level, (first, last)): Judged) {
+    /// The days are left out if the numbers below do not share them.
+    fn judged_heading(&mut self, heading: &str, level: Level, days: Option<Days>) {
         let level = match level {
             Level::OnlyProject => String::new(),
             Level::EveryProject => format!(
-                " in any project with at least {} active days,",
+                " in any project with at least {} active days",
                 detect::GROUP_DAYS
             ),
-            Level::AllTogether => " over all projects together,".to_string(),
+            Level::AllTogether => " over all projects together".to_string(),
         };
-        let (first, last) = (self.day(first), self.day(last));
         self.blank();
-        let words = format!("{heading}{level} from");
+        let Some((first, last)) = days else {
+            self.line(&format!("{heading}{level}"), 2);
+            return;
+        };
+        let comma = if level.is_empty() { "" } else { "," };
+        let (first, last) = (self.day(first), self.day(last));
+        let words = format!("{heading}{level}{comma} from");
         let words = words.split(' ').chain([&*first, "to", &*last]);
         // The longest heading before the days has 80 characters.
         self.words(words, 2, WIDTH + 1);
@@ -426,11 +445,11 @@ impl Out {
         if !numbers.is_empty() {
             self.blank();
             self.line("NOT ENOUGH DATA", 0);
-            self.by_role(&numbers);
+            self.by_role(&numbers, 2);
         }
     }
 
-    fn by_role(&mut self, numbers: &[Number]) {
+    fn by_role(&mut self, numbers: &[Number], indent: usize) {
         for (role, heading) in [(Role::Main, "Main session"), (Role::Subagent, "Subagents")] {
             let names: Vec<&str> = numbers
                 .iter()
@@ -438,13 +457,14 @@ impl Out {
                 .map(|number| metric_name(number.metric))
                 .collect();
             if !names.is_empty() {
-                self.line(&format!("  {heading}: {}", names.join(", ")), 4);
+                let line = format!("{:indent$}{heading}: {}", "", names.join(", "));
+                self.line(&line, indent + 2);
             }
         }
     }
 
     /// The amount of work, with the explanations that are left if a rise is ruled out.
-    fn work(&mut self, work: Work, explain: bool) {
+    fn work(&mut self, work: Work, explain: bool, one_project: bool) {
         let (Some(before), Some(after)) = (work.before, work.after) else {
             return;
         };
@@ -460,8 +480,11 @@ impl Out {
             );
             return;
         }
+        let number = if one_project { "two" } else { "three" };
         self.line(
-            "  If your limit still runs out faster, there are three explanations left:",
+            &format!(
+                "  If your limit still runs out faster, there are {number} explanations left:"
+            ),
             2,
         );
         let prompts = if before == "1" { "prompt" } else { "prompts" };
@@ -471,11 +494,13 @@ impl Out {
             ),
             19,
         );
-        self.line(
-            "    other projects work may have moved to projects that use more per call, or only one \
-             project rose",
-            19,
-        );
+        if !one_project {
+            self.line(
+                "    other projects work may have moved to projects that use more per call, or only \
+                 one project rose",
+                19,
+            );
+        }
         self.line(
             "    not in these logs, such as another device or how the server counts",
             19,
@@ -519,14 +544,17 @@ impl Out {
                 Some(version) => format!("version {}", clean(version)),
                 None => "unknown version".to_string(),
             };
-            let field = |problem| format!("field \"{}\" {problem}", clean(&detail.field));
-            let problem = match detail.problem {
-                Problem::Missing => field("missing"),
-                Problem::WrongType => field("wrong type"),
-                Problem::TooLarge => field("too large"),
-                Problem::InvalidJson => "line is not valid JSON".to_string(),
+            let reason = match detail.problem {
+                Problem::Missing => "missing",
+                Problem::WrongType => "wrong type",
+                Problem::TooLarge => "too large",
+                Problem::InvalidJson => "line is not valid JSON",
             };
-            self.line(&format!("         Include: {version}, {problem}"), 18);
+            let mut include = format!("         Include: {version},");
+            if detail.problem != Problem::InvalidJson {
+                include += &format!(" field \"{}\"", clean(&detail.field));
+            }
+            self.words(include.split(' ').chain([reason]), 18, WIDTH);
         }
     }
 }
@@ -1470,37 +1498,116 @@ NO CHANGE OF 25 POINTS OR MORE from 8 October to 17 December
     }
 
     #[test]
-    fn numbers_are_grouped_by_level_and_by_the_days_they_are_judged_between() {
-        let mut items: Vec<Item> = all(Status::NoLargeChange).drain(..5).collect();
-        items[0].judged = Some((date(2026, 10, 8), date(2026, 12, 20)));
-        items[2].judged = Some((date(2025, 12, 30), date(2026, 12, 17)));
-        items[3].every_project = Some(true);
+    fn different_days_stand_below_one_heading_per_level_and_kind() {
+        let mut items = all(Status::NoLargeChange);
+        let late = (date(2026, 10, 8), date(2026, 12, 20));
+        let early = (date(2025, 12, 30), date(2026, 12, 17));
+        // The strong level: cache writes and output of both roles, and one share.
+        for index in [0, 2, 4, 5, 7] {
+            items[index].every_project = Some(true);
+        }
+        items[0].judged = Some(late);
+        items[2].judged = Some(early);
+        items[6].judged = Some(late);
         assert_eq!(
             body(items),
             "\
-NO RISE OF 2 TIMES OR MORE in any project with at least 15 active days, from
-  8 October to 17 December
-  Main session: calls per prompt
+NO RISE OF 2 TIMES OR MORE in any project with at least 15 active days
+  From 30 December 2025 to 17 December
+    Main session: output per call
+  From 8 October to 17 December
+    Subagents: cache writes per call, output per call
+  From 8 October to 20 December
+    Main session: cache writes per call
 
-NO RISE OF 2 TIMES OR MORE over all projects together, from 30 December 2025 to
-  17 December
-  Main session: output per call
-
-NO RISE OF 2 TIMES OR MORE over all projects together, from 8 October to
-  17 December
-  Main session: cache reads per call
-
-NO RISE OF 2 TIMES OR MORE over all projects together, from 8 October to
-  20 December
-  Main session: cache writes per call
+NO RISE OF 2 TIMES OR MORE over all projects together
+  From 8 October to 17 December
+    Main session: cache reads per call, calls per prompt
+    Subagents: calls per prompt
+  From 8 October to 20 December
+    Subagents: cache reads per call
   One project alone can still have risen.
+
+NO CHANGE OF 25 POINTS OR MORE in any project with at least 15 active days, from
+  8 October to 17 December
+  Main session: share of cache writes that last 1 hour
 
 NO CHANGE OF 25 POINTS OR MORE over all projects together, from 8 October to
   17 December
-  Main session: share of cache writes that last 1 hour
+  Subagents: share of cache writes that last 1 hour
   One project alone can still have changed.
 "
         );
+    }
+
+    #[test]
+    fn different_days_of_the_share_and_of_one_project() {
+        let mut items = all(Status::NoLargeChange);
+        for item in &mut items[5..] {
+            item.judged = Some((date(2026, 10, 9), date(2026, 12, 17)));
+        }
+        let mut r = sample(items);
+        r.one_project = true;
+        let text = report(&r);
+        assert_eq!(
+            text.splitn(4, '\n').nth(3).unwrap(),
+            "\
+NO RISE OF 2 TIMES OR MORE
+  From 8 October to 17 December
+    Main session: cache writes per call, cache reads per call, output per call,
+      calls per prompt
+  From 9 October to 17 December
+    Subagents: cache writes per call, cache reads per call, output per call,
+      calls per prompt
+
+NO CHANGE OF 25 POINTS OR MORE
+  From 8 October to 17 December
+    Main session: share of cache writes that last 1 hour
+  From 9 October to 17 December
+    Subagents: share of cache writes that last 1 hour
+"
+        );
+        r.one_project = false;
+        assert!(report(&r).ends_with(
+            "
+NO CHANGE OF 25 POINTS OR MORE over all projects together
+  From 8 October to 17 December
+    Main session: share of cache writes that last 1 hour
+  From 9 October to 17 December
+    Subagents: share of cache writes that last 1 hour
+  One project alone can still have changed.
+"
+        ));
+    }
+
+    #[test]
+    fn one_project_leaves_two_explanations() {
+        let mut r = sample(all(Status::NoLargeChange));
+        r.one_project = true;
+        r.work = work(Some(31.0), Some(58.0));
+        assert!(report(&r).ends_with(
+            "
+  If your limit still runs out faster, there are two explanations left:
+    more work      31 prompts per active day before 14 December, 58 since
+    not in these logs, such as another device or how the server counts
+"
+        ));
+    }
+
+    #[test]
+    fn a_line_break_does_not_split_the_reason_of_an_unreadable_entry() {
+        // The first word of the reason alone would still fit on the first line.
+        let field = "usage.cache_creation.ephemeral";
+        for (problem, reason) in [
+            (Problem::TooLarge, "too large"),
+            (Problem::WrongType, "wrong type"),
+        ] {
+            let text = unreadable(&[(Some("2.1.350"), (field, problem))]);
+            let include = format!(
+                "         Include: version 2.1.350, field \"{field}\"\n                  {reason}\n"
+            );
+            assert!(text.ends_with(&include), "{text}");
+        }
     }
 
     #[test]

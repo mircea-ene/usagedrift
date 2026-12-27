@@ -850,7 +850,7 @@ fn a_new_version_on_a_quiet_day_before_the_jump_is_shown() {
 }
 
 #[test]
-fn a_flat_history_leaves_three_explanations() {
+fn a_flat_history_of_one_project_leaves_two_explanations() {
     let home = Home::new();
     for number in 0..40 {
         let name = format!("day-{number}");
@@ -860,14 +860,11 @@ fn a_flat_history_leaves_three_explanations() {
     }
 
     let (report, _) = home.run(&[UNTIL]);
-    // There is only one project.
     let heading = "NO RISE OF 2 TIMES OR MORE from 16 November to 14 December\n";
     assert!(report.contains(heading), "{report}");
     let explanations = "
-  If your limit still runs out faster, there are three explanations left:
+  If your limit still runs out faster, there are two explanations left:
     more work      1 prompt per active day before 14 December, 1 since
-    other projects work may have moved to projects that use more per call, or
-                   only one project rose
     not in these logs, such as another device or how the server counts
 ";
     assert!(report.ends_with(explanations), "{report}");
