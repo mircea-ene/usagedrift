@@ -128,7 +128,7 @@ mod tests {
     fn rows_are_sorted_by_role_then_first_day_then_name() {
         let early = date(2026, 1, 1);
         let late = date(2026, 1, 2);
-        // "2.1.10" was used before "2.1.9", which sorts after it by name.
+        // "2.1.9" was used first, although by name it sorts after the others.
         let data = data(
             vec![
                 row("s", Some("a"), "2.1.10", late, calls(1)),
@@ -138,10 +138,10 @@ mod tests {
                 row("s", None, "2.1.7", late, calls(1)),
             ],
             &[
-                ("2.1.10", early),
+                ("2.1.10", late),
                 ("2.1.7", late),
                 ("2.1.8", late),
-                ("2.1.9", late),
+                ("2.1.9", early),
             ],
         );
 
@@ -153,10 +153,10 @@ mod tests {
         assert_eq!(
             order,
             [
+                (Role::Main, "2.1.9".to_string()),
                 (Role::Main, "2.1.10".to_string()),
                 (Role::Main, "2.1.7".to_string()),
                 (Role::Main, "2.1.8".to_string()),
-                (Role::Main, "2.1.9".to_string()),
                 (Role::Subagent, "2.1.10".to_string()),
             ]
         );
