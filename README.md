@@ -35,18 +35,22 @@ CONFIRMED  Cache writes per call, main session: 1.8 times higher
 
   This shows what changed at the same time, not what caused it.
 
-NO RISE OF 2 TIMES OR MORE from 15 October to 16 December
+NO RISE OF 2 TIMES OR MORE in any project with at least 15 active days, from
+  15 October to 15 December
   Main session: cache reads per call, output per call, calls per prompt
   Subagents: cache writes per call, cache reads per call, output per call,
     calls per prompt
 
-NO CHANGE OF 25 POINTS OR MORE from 15 October to 16 December
+NO CHANGE OF 25 POINTS OR MORE in any project with at least 15 active days, from
+  15 October to 15 December
   Main session, subagents: share of cache writes that last 1 hour
 ```
 
 Plugins are in neither list here because the example was made with `--logs`, which does not read the installed plugins. A normal run reads them, but can say that they did not change only for days after your first run. "Entry point" is how you used Claude Code, such as the terminal or an editor. "With the same model and effort" is the size of the jump when only days with the same model and effort level are compared. An `Unknown:` line names the effort level or entry point if at least 25% of the calls before or after the jump have none in the logs. For the effort level, the comparison then says "where known". "(used before)" marks a switch to a version used earlier, such as a downgrade.
 
 A change is "confirmed" when the number has at least 60 active days, chance is unlikely to explain the jump, at least two projects (repositories or folders) show it, and the number does not otherwise swing up and down for days at a time, as it can when your kind of work changes. A day is active for a number only if one project has enough use that day, at least 5 calls, so a number can have fewer active days than the header shows.
+
+"No rise in any project with at least 15 active days" means that each of these projects was checked on its own. "Over all projects together" is weaker, because the other projects can hide a rise in one of them. The more projects you have, the more often you get only the weaker one. With a single project, the report names neither.
 
 Other jumps are marked `NOT CONFIRMED`. The three clearest come with figures and the reason, and the rest are named in one `Also not confirmed:` line. `NOT ENOUGH DATA` means there is no change worth showing and a large one cannot be ruled out either.
 
@@ -85,7 +89,7 @@ A report can name your project folders and plugins. An error message can name a 
 
 - **A recent jump, reliably.** We tested made-up histories with 60 active days, a jump of 1.8 or 3 times and no long phases (weeks of one kind of work, then weeks of another). With 12 active days after the jump, 65 to 78% were confirmed; with an earlier jump, 77 to 91%. Run it again some days later.
 - **A jump hidden by long phases.** Then a real jump is rarely confirmed. The same happens when one number jumps twice in the period. `--since` and `--until` can separate the two, but each part needs its own 60 active days.
-- **That nothing rose at all.** "No rise of 2 times or more" means no lasting change of level between the two days it names. A rise of a few days, or one before or after those days, is not ruled out. It can also be wrong: in the tests it was said in up to 5% of the histories where a number really doubled. That holds for each number, not for the whole report.
+- **That nothing rose at all.** "No rise of 2 times or more" means no lasting change of level between the two days it names. A rise of a few days, one before or after those days, or one in a project with fewer than 15 active days is not ruled out. It can also be wrong, for each number: in the tests, "in any project" was said in up to 6% of the histories where one of these projects really doubled between those days. "Over all projects together" was said in up to 5% where all projects doubled, but on average in 22 to 52% where only one did.
 
 "Confirmed" can be wrong too. Without long phases, at most 1 in 20 test reports confirmed a jump that did not happen, and with them up to 11%. See the [design](docs/superpowers/specs/2026-12-27-usagedrift-design.md).
 
