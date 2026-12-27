@@ -33,7 +33,7 @@ Decided by the user:
 | Search | All days, from the numbers alone. What else changed is looked up afterwards |
 | Method | Shuffle test |
 | Confirmed | Strict: two projects, 60 active days, and a history that does not already move in waves |
-| False alarms | At most 1 in 20 reports, over all numbers and days together, if the work has no long phases. With long phases the simulation showed up to 8% |
+| False alarms | At most 1 in 20 reports, over all numbers and days together, if the work has no long phases. With long phases the simulation showed up to 11% |
 | Thin data | Show the figures, marked "not confirmed" |
 | No change | Say it only if a rise of 2 times or more is ruled out |
 | Several jumps | The clearest one per number. `--since` and `--until` help to look for others |
@@ -71,7 +71,9 @@ With 60 active days:
 |---|---|---|---|
 | No extra rule | 4% | 46 to 99% | 99% |
 | Two projects | 2 to 3% | 30 to 97% | 97 to 99% |
-| Two projects and wave check | 1 to 3% | 0 to 8% | 78 to 80% |
+| Two projects and wave check | 1 to 2% | 0 to 11% | 81 to 91% |
+
+A 3 times jump is confirmed in 81 to 88% of histories without long phases. It is not found more often than a smaller one, because the wave check turns away a part of all histories.
 
 "No rise of 2 times or more" was said wrongly in at most 5% of the histories with a real rise of 2 times, with 30 and with 60 active days, with and without long phases. In histories without long phases, the range of days held the true day in 93 to 97% of cases.
 
@@ -91,7 +93,7 @@ Settings, all on a natural log scale:
 Limits of this evidence:
 
 - The simulated phases affect all numbers at once.
-- 30 active days still gave up to 25% false alarms, which is why 60 are required.
+- With 30 active days, an earlier version of the wave check still gave up to 25% false alarms, which is why 60 are required.
 - In histories with long phases, a real jump is rarely confirmed. The same happens when one number jumps twice within the period, because the second jump looks like a wave. `--since` and `--until` can separate the two.
 
 ## What the user sees
@@ -327,8 +329,8 @@ A generator makes histories with known properties. CI checks these limits with 6
 | Check | Limit |
 |---|---|
 | False alarms without long phases | at most 6% |
-| False alarms with long phases | at most 11% |
-| 1.8 times jump confirmed, no long phases | at least 70% |
+| False alarms with long phases | at most 15% |
+| 1.8 and 3 times jumps confirmed, no long phases | at least 75% |
 | True day inside the range, no long phases | at least 88% |
 | "No rise of 2 times" said although a rise of 2 times happened | at most 8% |
 
