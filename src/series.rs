@@ -15,6 +15,19 @@ pub struct Series {
     pub input: detect::Input,
 }
 
+impl Series {
+    /// The last active day of a number before the day with this position.
+    pub fn last_active_day(&self, number: Number, before: usize) -> Option<Day> {
+        let (_, cells) = Number::ALL
+            .iter()
+            .zip(&self.input.series)
+            .find(|(other, _)| **other == number)?;
+        let days = cells.iter().map(|cell| cell.day);
+        let last = days.filter(|&day| day < before).max()?;
+        Some(self.days[last])
+    }
+}
+
 pub fn build(rows: &[Row]) -> Series {
     let values = Number::ALL.map(|number| daily(rows, number, |row| row.project));
     let days: Vec<Day> = values
@@ -170,6 +183,19 @@ mod tests {
 
         assert_eq!(series.days, [date(2026, 1, 2)]);
         assert_eq!(cells(&series, WRITES), [cell(0, 0, 10.0_f64.ln_1p())]);
+    }
+
+    #[test]
+    fn the_last_active_day_is_that_of_the_number() {
+        let mut agent = row(3, 1, 9, 90);
+        agent.id.agent = Some("a".into());
+        // Too few calls on 2 January. Only a subagent works on 3 January.
+        let series = build(&[row(1, 1, 9, 90), row(2, 1, 4, 40), agent, row(4, 1, 9, 90)]);
+        assert_eq!(series.days.len(), 3);
+
+        assert_eq!(series.last_active_day(WRITES, 2), Some(date(2026, 1, 1)));
+        assert_eq!(series.last_active_day(WRITES, 3), Some(date(2026, 1, 4)));
+        assert_eq!(series.last_active_day(WRITES, 0), None);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::ToSpan;
 
-use crate::context::{self, Aspect, Change, SameSetup};
+use crate::context::{self, Aspect, Change, SameSetup, Unknown};
 use crate::detect::{self, Candidate, Settings};
 use crate::model::{Data, Day, Metric, Number, Period, Role, Row, Unreadable};
 use crate::series::{self, Series};
@@ -29,6 +29,7 @@ pub struct Jump {
     pub same_setup: SameSetup,
     pub changes: Vec<Change>,
     pub unchanged: Vec<Aspect>,
+    pub unknown: Vec<Unknown>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -156,7 +157,11 @@ fn jump(data: &Data, number: Number, series: &Series, candidate: Candidate) -> J
             .filter(|row| (row.day >= since) == is_after);
         series::average(rows, number).expect("a jump has values on both sides")
     };
-    let found = context::changes(data, number, since, range);
+    let window_start = series
+        .last_active_day(number, candidate.range.0)
+        .and_then(|day| day.tomorrow().ok())
+        .expect("a jump has an active day before it");
+    let found = context::changes(data, number, since, (window_start, range.1));
     Jump {
         since,
         range,
@@ -170,6 +175,7 @@ fn jump(data: &Data, number: Number, series: &Series, candidate: Candidate) -> J
         },
         changes: found.changes,
         unchanged: found.unchanged,
+        unknown: found.unknown,
     }
 }
 
@@ -216,7 +222,7 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
-    use crate::model::{ConversationId, Counts, Setup};
+    use crate::model::{ConversationId, Counts, PluginVersion, Setup};
 
     const CALLS: u64 = 19;
 
@@ -360,6 +366,7 @@ mod tests {
         assert!(jump.changes.contains(&Change::Version {
             from: vec!["1.0.0".into()],
             to: vec!["2.0.0".into()],
+            used_before: false,
         }));
         assert!(jump.unchanged.contains(&Aspect::Model));
         let SameSetup::Size(same) = jump.same_setup else {
@@ -413,6 +420,59 @@ mod tests {
         let report = built(&without_ten_days([(1000, 50), (1000, 50)]));
         let flat = item(&report, Metric::CacheReads);
         assert_eq!(flat.judged, Some((day(17), day(57))));
+    }
+
+    /// The last active day before the jump is day 37, then come two quiet days.
+    /// `first` is the first day with version 2.0.0 and with an updated plugin.
+    fn quiet_days_before_the_jump(first: usize) -> Vec<Change> {
+        let mut data = history([(1000, 50), (1800, 50)]);
+        data.rows
+            .retain(|row| !(day(38)..day(40)).contains(&row.day));
+        for row in &mut data.rows {
+            if row.day >= day(first) {
+                row.setup.version = "2.0.0".into();
+            }
+        }
+        let few_calls = Counts {
+            calls: 3,
+            ..Counts::default()
+        };
+        let mut quiet = row(38, 1, "quiet", few_calls);
+        quiet.setup.version = "2.0.0".into();
+        data.rows.push(quiet);
+        data.version_first_day.insert("2.0.0".into(), day(first));
+        data.plugin_versions = [(0, "1.0"), (first, "2.0")]
+            .map(|(index, version)| PluginVersion {
+                day: day(index),
+                plugin: "tidy".into(),
+                version: Some(version.into()),
+            })
+            .into();
+
+        let report = built(&data);
+        let jump = item(&report, Metric::CacheWrites).jump.as_ref().unwrap();
+        assert_eq!(jump.range, (day(40), day(40)));
+        jump.changes.clone()
+    }
+
+    #[test]
+    fn a_change_on_a_quiet_day_just_before_the_range_is_seen() {
+        assert_eq!(
+            quiet_days_before_the_jump(38),
+            [
+                Change::Version {
+                    from: vec!["1.0.0".into()],
+                    to: vec!["2.0.0".into()],
+                    used_before: false,
+                },
+                Change::PluginUpdated {
+                    name: "tidy".into(),
+                    from: "1.0".into(),
+                    to: "2.0".into(),
+                },
+            ]
+        );
+        assert_eq!(quiet_days_before_the_jump(37), []);
     }
 
     #[test]

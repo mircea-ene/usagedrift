@@ -25,6 +25,7 @@ pub fn jump() -> Jump {
         changes: vec![Change::Version {
             from: vec!["2.1.337".into()],
             to: vec!["2.1.346".into()],
+            used_before: false,
         }],
         unchanged: vec![
             Aspect::Model,
@@ -33,5 +34,6 @@ pub fn jump() -> Jump {
             Aspect::EntryPoint,
             Aspect::Projects,
         ],
+        unknown: vec![],
     }
 }

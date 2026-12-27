@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::verdict::{Reason, Status};
 use super::{Item, Jump, Report, Warning, Work};
-use crate::context::{Aspect, Change, SameSetup};
+use crate::context::{Aspect, Change, SameSetup, Unknown};
 use crate::model::{Metric, Period, Role};
 use crate::series;
 use crate::versions::VersionRow;
@@ -83,6 +83,14 @@ struct JumpOut<'a> {
     same_setup: SameSetupOut,
     changes: Vec<ChangeOut<'a>>,
     unchanged: Vec<&'static str>,
+    unknown: Vec<UnknownOut>,
+}
+
+#[derive(Serialize)]
+struct UnknownOut {
+    aspect: &'static str,
+    before: f64,
+    after: f64,
 }
 
 #[derive(Serialize)]
@@ -97,6 +105,7 @@ enum ChangeOut<'a> {
     Version {
         from: &'a [String],
         to: &'a [String],
+        used_before: bool,
     },
     PluginAdded {
         name: &'a str,
@@ -188,6 +197,7 @@ fn jump_out(metric: Metric, jump: &Jump) -> JumpOut<'_> {
     let (status, size) = match jump.same_setup {
         SameSetup::Size(size) => ("size", Some(size)),
         SameSetup::Inseparable => ("inseparable", None),
+        SameSetup::UnknownEffort => ("unknown_effort", None),
         SameSetup::NotEnoughData => ("not_enough_data", None),
     };
     JumpOut {
@@ -203,12 +213,29 @@ fn jump_out(metric: Metric, jump: &Jump) -> JumpOut<'_> {
         same_setup: SameSetupOut { status, size },
         changes: jump.changes.iter().map(change_out).collect(),
         unchanged: jump.unchanged.iter().copied().map(aspect_name).collect(),
+        unknown: jump.unknown.iter().map(unknown_out).collect(),
+    }
+}
+
+fn unknown_out(unknown: &Unknown) -> UnknownOut {
+    UnknownOut {
+        aspect: aspect_name(unknown.aspect),
+        before: unknown.before,
+        after: unknown.after,
     }
 }
 
 fn change_out(change: &Change) -> ChangeOut<'_> {
     match change {
-        Change::Version { from, to } => ChangeOut::Version { from, to },
+        Change::Version {
+            from,
+            to,
+            used_before,
+        } => ChangeOut::Version {
+            from,
+            to,
+            used_before: *used_before,
+        },
         Change::PluginAdded(name) => ChangeOut::PluginAdded { name },
         Change::PluginRemoved(name) => ChangeOut::PluginRemoved { name },
         Change::PluginUpdated { name, from, to } => ChangeOut::PluginUpdated { name, from, to },
@@ -383,8 +410,10 @@ mod tests {
                     "since": "2026-12-13", "range": ["2026-12-11", "2026-12-15"],
                     "unit": "times", "size": 1.8, "before": 7400.0, "after": 13300.0,
                     "same_setup": {"status": "size", "size": 1.7},
-                    "changes": [{"kind": "version", "from": ["2.1.337"], "to": ["2.1.346"]}],
-                    "unchanged": ["model", "effort", "plugins", "entry_point", "projects"]
+                    "changes": [{"kind": "version", "from": ["2.1.337"], "to": ["2.1.346"],
+                                 "used_before": false}],
+                    "unchanged": ["model", "effort", "plugins", "entry_point", "projects"],
+                    "unknown": []
                 }
             }],
             "work": {"since": "2026-12-14", "prompts_per_day_before": 31.0, "prompts_per_day_after": 58.0},
@@ -480,6 +509,44 @@ mod tests {
     }
 
     #[test]
+    fn version_used_before() {
+        let change = Change::Version {
+            from: vec!["2".into()],
+            to: vec!["1".into()],
+            used_before: true,
+        };
+        assert_eq!(
+            parsed_change(change),
+            json!({"kind": "version", "from": ["2"], "to": ["1"], "used_before": true})
+        );
+    }
+
+    #[test]
+    fn unknown_effort_and_entry_point() {
+        let v = parsed_item(|i| {
+            i.jump.as_mut().unwrap().unknown = vec![
+                Unknown {
+                    aspect: Aspect::Effort,
+                    before: 0.4,
+                    after: 1.0,
+                },
+                Unknown {
+                    aspect: Aspect::EntryPoint,
+                    before: 0.0,
+                    after: 0.25,
+                },
+            ];
+        });
+        assert_eq!(
+            v["jump"]["unknown"],
+            json!([
+                {"aspect": "effort", "before": 0.4, "after": 1.0},
+                {"aspect": "entry_point", "before": 0.0, "after": 0.25}
+            ])
+        );
+    }
+
+    #[test]
     fn plugin_added() {
         assert_eq!(
             parsed_change(Change::PluginAdded("a".into())),
@@ -535,6 +602,7 @@ mod tests {
     fn same_setup_without_a_size() {
         for (same_setup, status) in [
             (SameSetup::Inseparable, "inseparable"),
+            (SameSetup::UnknownEffort, "unknown_effort"),
             (SameSetup::NotEnoughData, "not_enough_data"),
         ] {
             let v = parsed_item(|i| i.jump.as_mut().unwrap().same_setup = same_setup);

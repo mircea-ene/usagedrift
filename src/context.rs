@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::detect;
-use crate::model::{Data, Day, Number, Row};
+use crate::model::{Data, Day, Number, Row, Setup};
 use crate::series;
 
 mod plugins;
@@ -20,11 +20,25 @@ pub enum Aspect {
     Projects,
 }
 
+impl Aspect {
+    /// Every aspect, in the order of the report.
+    pub const ALL: [Aspect; 6] = [
+        Aspect::Version,
+        Aspect::Model,
+        Aspect::Effort,
+        Aspect::Plugins,
+        Aspect::EntryPoint,
+        Aspect::Projects,
+    ];
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     Version {
         from: Vec<String>,
         to: Vec<String>,
+        /// A switch to a version that was used before, such as a downgrade.
+        used_before: bool,
     },
     PluginAdded(String),
     PluginRemoved(String),
@@ -47,19 +61,31 @@ pub enum SameSetup {
     /// On the test scale.
     Size(f64),
     Inseparable,
+    /// Too many calls have no effort level to tell whether it changed.
+    UnknownEffort,
     NotEnoughData,
+}
+
+/// The shares of the calls without a value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Unknown {
+    pub aspect: Aspect,
+    pub before: f64,
+    pub after: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Changes {
     pub changes: Vec<Change>,
     pub unchanged: Vec<Aspect>,
+    pub unknown: Vec<Unknown>,
     pub same_setup: SameSetup,
 }
 
 /// Compares the days before `first_after` with the rest. Versions and plugins
-/// must have changed within `range`, which includes both days.
-pub fn changes(data: &Data, number: Number, first_after: Day, range: (Day, Day)) -> Changes {
+/// must have changed within `window`. It starts on the day after the number's
+/// last active day before the jump and ends with the last day the jump can be on.
+pub fn changes(data: &Data, number: Number, first_after: Day, window: (Day, Day)) -> Changes {
     let rows: Vec<&Row> = data
         .rows
         .iter()
@@ -68,23 +94,23 @@ pub fn changes(data: &Data, number: Number, first_after: Day, range: (Day, Day))
     let (before, after): (Vec<&Row>, Vec<&Row>) =
         rows.iter().partition(|row| row.day < first_after);
 
+    let effort = without_value(Aspect::Effort, &before, &after, |setup| &setup.effort);
+    let entry_point = without_value(Aspect::EntryPoint, &before, &after, |setup| {
+        &setup.entry_point
+    });
+
     let mut changes = Vec::new();
     let mut unchanged = Vec::new();
-    for aspect in [
-        Aspect::Version,
-        Aspect::Model,
-        Aspect::Effort,
-        Aspect::Plugins,
-        Aspect::EntryPoint,
-        Aspect::Projects,
-    ] {
+    for aspect in Aspect::ALL {
         let found = match aspect {
-            Aspect::Version => Some(versions(&rows, &data.version_first_day, range)),
-            Aspect::Plugins => plugins::changes(data, range),
+            Aspect::Version => versions(&rows, &data.version_first_day, first_after, window),
+            Aspect::Plugins => plugins::changes(data, window),
             Aspect::Model => shares(aspect, &before, &after, |row| (&row.setup.model, 0)),
+            Aspect::Effort if effort.is_some() => None,
             Aspect::Effort => shares(aspect, &before, &after, |row| {
                 (or_unknown(&row.setup.effort), 0)
             }),
+            Aspect::EntryPoint if entry_point.is_some() => None,
             Aspect::EntryPoint => shares(aspect, &before, &after, |row| {
                 (or_unknown(&row.setup.entry_point), 0)
             }),
@@ -103,7 +129,8 @@ pub fn changes(data: &Data, number: Number, first_after: Day, range: (Day, Day))
     Changes {
         changes,
         unchanged,
-        same_setup: same_setup(data, number, first_after, &before, &after),
+        same_setup: same_setup(data, number, first_after, &before, &after, effort.is_some()),
+        unknown: effort.into_iter().chain(entry_point).collect(),
     }
 }
 
@@ -111,41 +138,124 @@ fn or_unknown(name: &Option<String>) -> &str {
     name.as_deref().unwrap_or(UNKNOWN)
 }
 
+/// `None` if the logs show neither a change nor that nothing changed.
 fn versions(
     rows: &[&Row],
     first_days: &BTreeMap<String, Day>,
+    first_after: Day,
     (start, end): (Day, Day),
-) -> Vec<Change> {
-    let first_day = |row: &Row| first_days.get(&row.setup.version).copied();
+) -> Option<Vec<Change>> {
+    // With the first day, so that the versions are sorted by it.
+    let version = |row: &Row| {
+        let name = &row.setup.version;
+        (first_days.get(name).copied(), name.clone())
+    };
     // What was used on the first day of the history may be older than the history.
     let history_start = first_days.values().min().copied();
-    let last_day_before = rows
+    let last_active_day = rows
         .iter()
         .map(|row| row.day)
         .filter(|day| *day < start)
         .max();
-
-    let from: BTreeSet<_> = rows
+    let on_last_active_day: Vec<&Row> = rows
         .iter()
-        .filter(|row| Some(row.day) == last_day_before)
-        .map(|row| (first_day(row), &row.setup.version))
+        .copied()
+        .filter(|row| Some(row.day) == last_active_day)
         .collect();
-    let to: BTreeSet<_> = rows
+    let names =
+        |versions: BTreeSet<(_, String)>| versions.into_iter().map(|(_, name)| name).collect();
+
+    let new: BTreeSet<_> = rows
         .iter()
         .filter(|row| (start..=end).contains(&row.day))
-        .map(|row| (first_day(row), &row.setup.version))
+        .map(|row| version(row))
         .filter(|(first, _)| *first >= Some(start) && *first != history_start)
         .collect();
-    if to.is_empty() {
-        return Vec::new();
+    if !new.is_empty() {
+        return Some(vec![Change::Version {
+            from: names(on_last_active_day.iter().map(|row| version(row)).collect()),
+            to: names(new),
+            used_before: false,
+        }]);
     }
-    let names = |versions: BTreeSet<(_, &String)>| {
-        versions.into_iter().map(|(_, name)| name.clone()).collect()
-    };
-    vec![Change::Version {
-        from: names(from),
-        to: names(to),
-    }]
+
+    let since_jump: Vec<&Row> = rows
+        .iter()
+        .copied()
+        .filter(|row| (first_after..=end).contains(&row.day))
+        .collect();
+    let calls = Calls::by(&on_last_active_day, &since_jump, version)?;
+    if !calls.groups.values().any(|&group| calls.differs(group)) {
+        return Some(Vec::new());
+    }
+    let mut from = BTreeSet::new();
+    let mut to = BTreeSet::new();
+    for (version, &group) in &calls.groups {
+        let [before, after] = calls.shares(group);
+        if after < before {
+            from.insert(version.clone());
+        } else if calls.differs(group) {
+            to.insert(version.clone());
+        }
+    }
+    (!to.is_empty()).then(|| {
+        vec![Change::Version {
+            from: names(from),
+            to: names(to),
+            used_before: true,
+        }]
+    })
+}
+
+/// The calls before and after, by group.
+struct Calls<G> {
+    groups: BTreeMap<G, [u64; 2]>,
+    total: [u64; 2],
+}
+
+impl<G: Ord> Calls<G> {
+    /// `None` without calls on both sides.
+    fn by<'a>(before: &[&'a Row], after: &[&'a Row], group: impl Fn(&'a Row) -> G) -> Option<Self> {
+        let mut groups: BTreeMap<G, [u64; 2]> = BTreeMap::new();
+        let mut total = [0, 0];
+        for (side, rows) in [before, after].into_iter().enumerate() {
+            for row in rows {
+                groups.entry(group(row)).or_default()[side] += row.counts.calls;
+                total[side] += row.counts.calls;
+            }
+        }
+        (!total.contains(&0)).then_some(Calls { groups, total })
+    }
+
+    fn shares(&self, calls: [u64; 2]) -> [f64; 2] {
+        [0, 1].map(|side| calls[side] as f64 / self.total[side] as f64)
+    }
+
+    /// By at least 25 percentage points.
+    fn differs(&self, calls: [u64; 2]) -> bool {
+        // In whole numbers, so that exactly 25 points always count.
+        let [all_before, all_after] = self.total.map(u128::from);
+        let [before, after] = calls.map(u128::from);
+        4 * (before * all_after).abs_diff(after * all_before) >= all_before * all_after
+    }
+}
+
+/// `None` if fewer than 25% of the calls before and after have no value.
+fn without_value(
+    aspect: Aspect,
+    before: &[&Row],
+    after: &[&Row],
+    value: fn(&Setup) -> &Option<String>,
+) -> Option<Unknown> {
+    let calls = Calls::by(before, after, |row| value(&row.setup).is_none())?;
+    let without = *calls.groups.get(&true)?;
+    let is_large = |side: usize| 4 * u128::from(without[side]) >= u128::from(calls.total[side]);
+    let [before, after] = calls.shares(without);
+    (is_large(0) || is_large(1)).then_some(Unknown {
+        aspect,
+        before,
+        after,
+    })
 }
 
 /// The groups whose share of the calls differs by at least 25 percentage points.
@@ -156,31 +266,19 @@ fn shares<'a>(
     after: &[&'a Row],
     group: impl Fn(&'a Row) -> (&'a str, i64),
 ) -> Option<Vec<Change>> {
-    let mut calls: BTreeMap<(&str, i64), [u64; 2]> = BTreeMap::new();
-    let mut total = [0, 0];
-    for (side, rows) in [before, after].into_iter().enumerate() {
-        for row in rows {
-            calls.entry(group(row)).or_default()[side] += row.counts.calls;
-            total[side] += row.counts.calls;
-        }
-    }
-    if total.contains(&0) {
-        return None;
-    }
-
-    let [all_before, all_after] = total.map(u128::from);
+    let calls = Calls::by(before, after, group)?;
     let changes = calls
-        .into_iter()
-        .filter(|(_, calls)| {
-            // In whole numbers, so that exactly 25 points always count.
-            let [before, after] = calls.map(u128::from);
-            4 * (before * all_after).abs_diff(after * all_before) >= all_before * all_after
-        })
-        .map(|((name, _), calls)| Change::Share {
-            aspect,
-            name: name.into(),
-            before: calls[0] as f64 / total[0] as f64,
-            after: calls[1] as f64 / total[1] as f64,
+        .groups
+        .iter()
+        .filter(|&(_, &group)| calls.differs(group))
+        .map(|(&(name, _), &group)| {
+            let [before, after] = calls.shares(group);
+            Change::Share {
+                aspect,
+                name: name.into(),
+                before,
+                after,
+            }
         })
         .collect();
     Some(changes)
@@ -192,6 +290,7 @@ fn same_setup(
     first_after: Day,
     before: &[&Row],
     after: &[&Row],
+    effort_is_unknown: bool,
 ) -> SameSetup {
     let days: BTreeSet<Day> = before.iter().chain(after).map(|row| row.day).collect();
     let days: Vec<Day> = days.into_iter().collect();
@@ -206,10 +305,14 @@ fn same_setup(
             .map(|row| (row.setup.model.clone(), row.setup.effort.clone()))
             .collect()
     };
-    if setups(before).is_disjoint(&setups(after)) {
-        SameSetup::Inseparable
-    } else {
+    let models =
+        |rows: &[&Row]| -> BTreeSet<_> { rows.iter().map(|row| row.setup.model.clone()).collect() };
+    if !setups(before).is_disjoint(&setups(after)) {
         SameSetup::NotEnoughData
+    } else if effort_is_unknown && !models(before).is_disjoint(&models(after)) {
+        SameSetup::UnknownEffort
+    } else {
+        SameSetup::Inseparable
     }
 }
 
@@ -220,15 +323,18 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
-    use crate::model::{ConversationId, Counts, Metric, PluginSeen, PluginVersion, Role, Setup};
+    use crate::model::{ConversationId, Counts, Metric, PluginSeen, PluginVersion, Role};
 
     const WRITES: Number = Number {
         role: Role::Main,
         metric: Metric::CacheWrites,
     };
 
-    /// The jump is on 13 January, somewhere from 11 to 15 January.
     const JUMP: i8 = 13;
+
+    /// The last active day before the range is 10 January, and 15 January is
+    /// the last day of the range.
+    const WINDOW: (Day, Day) = (date(2026, 1, 11), date(2026, 1, 15));
 
     type Edit = fn(&mut Row);
 
@@ -362,7 +468,7 @@ mod tests {
     }
 
     fn find(data: &Data) -> Changes {
-        changes(data, WRITES, day(JUMP), (day(11), day(15)))
+        changes(data, WRITES, day(JUMP), WINDOW)
     }
 
     fn version(from: &[&str], to: &[&str]) -> Change {
@@ -370,6 +476,26 @@ mod tests {
         Change::Version {
             from: own(from),
             to: own(to),
+            used_before: false,
+        }
+    }
+
+    fn older_version(from: &[&str], to: &[&str]) -> Change {
+        let Change::Version { from, to, .. } = version(from, to) else {
+            unreachable!()
+        };
+        Change::Version {
+            from,
+            to,
+            used_before: true,
+        }
+    }
+
+    fn unknown(aspect: Aspect, before: f64, after: f64) -> Unknown {
+        Unknown {
+            aspect,
+            before,
+            after,
         }
     }
 
@@ -457,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_known_from_before_the_period_is_no_change() {
+    fn a_version_known_from_before_the_period_was_used_before() {
         let mut data = data(5..=20, |on, row| {
             if on >= JUMP {
                 row.setup.version = "1.1.0".into();
@@ -465,7 +591,140 @@ mod tests {
         });
         data.version_first_day.insert("1.1.0".into(), day(2));
 
-        assert_eq!(find(&data).changes, []);
+        assert_eq!(find(&data).changes, [older_version(&["1.0.0"], &["1.1.0"])]);
+    }
+
+    #[test]
+    fn a_downgrade_is_a_switch_to_a_version_used_before() {
+        let data = data(1..=20, |on, row| {
+            if (6..JUMP).contains(&on) {
+                row.setup.version = "1.1.0".into();
+            }
+        });
+
+        let found = find(&data);
+        assert_eq!(found.changes, [older_version(&["1.1.0"], &["1.0.0"])]);
+        assert!(!found.unchanged.contains(&Aspect::Version));
+    }
+
+    #[test]
+    fn subagents_can_switch_to_a_version_the_main_session_used_before() {
+        let mut data = data(1..=20, |on, row| {
+            if on >= 3 {
+                row.setup.version = "1.1.0".into();
+            }
+        });
+        for on in 1..=20 {
+            let mut sub = row(on, 100);
+            sub.id.agent = Some("a".into());
+            if on >= JUMP {
+                sub.setup.version = "1.1.0".into();
+            }
+            add(&mut data, sub);
+        }
+
+        let main = find(&data);
+        assert_eq!(main.changes, []);
+        assert!(main.unchanged.contains(&Aspect::Version));
+
+        let subagent = Number {
+            role: Role::Subagent,
+            ..WRITES
+        };
+        let sub = changes(&data, subagent, day(JUMP), WINDOW);
+        assert_eq!(sub.changes, [older_version(&["1.0.0"], &["1.1.0"])]);
+    }
+
+    /// Two versions, both used on day 2. `share` gives the percentage of the
+    /// calls with the newer one on each other day.
+    fn two_versions(share: impl Fn(i8) -> u64) -> Data {
+        let mut data = data([1], |_, _| ());
+        for on in 2..=20 {
+            let calls = if on == 2 { 50 } else { share(on) };
+            let mut newer = row(on, calls);
+            newer.setup.version = "1.1.0".into();
+            add(&mut data, newer);
+            add(&mut data, row(on, 100 - calls));
+        }
+        data
+    }
+
+    #[test]
+    fn a_switch_to_an_older_version_needs_25_points() {
+        for (after, is_switch) in [(34, false), (35, true)] {
+            let found = find(&two_versions(|on| if on < JUMP { 10 } else { after }));
+            if is_switch {
+                assert_eq!(found.changes, [older_version(&["1.0.0"], &["1.1.0"])]);
+            } else {
+                assert_eq!(found.changes, []);
+            }
+            assert_eq!(found.unchanged.contains(&Aspect::Version), !is_switch);
+        }
+    }
+
+    #[test]
+    fn a_switch_compares_the_last_active_day_with_the_jump_to_the_end_of_the_range() {
+        // Only the days before, between and after these differ.
+        let found = find(&two_versions(|on| match on {
+            10 | 13..=15 => 10,
+            _ => 90,
+        }));
+        assert_eq!(found.changes, []);
+        assert!(found.unchanged.contains(&Aspect::Version));
+
+        let found = find(&two_versions(|on| match on {
+            10 => 10,
+            13..=15 => 90,
+            _ => 50,
+        }));
+        assert_eq!(found.changes, [older_version(&["1.0.0"], &["1.1.0"])]);
+    }
+
+    #[test]
+    fn a_version_replaced_by_several_with_small_shares_is_in_neither_list() {
+        let others = ["1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"];
+        let mut data = data(1..JUMP, |_, _| ());
+        for on in [2].into_iter().chain(JUMP..=20) {
+            for version in others {
+                let mut row = row(on, 20);
+                row.setup.version = version.into();
+                add(&mut data, row);
+            }
+        }
+
+        let found = find(&data);
+        assert_eq!(found.changes, []);
+        assert!(!found.unchanged.contains(&Aspect::Version));
+    }
+
+    #[test]
+    fn updates_long_before_and_after_the_jump_are_no_change() {
+        let data = data(1..=20, |on, row| {
+            row.setup.version = match on {
+                1..=5 => "1.0.0",
+                6..=15 => "1.1.0",
+                _ => "1.2.0",
+            }
+            .into();
+        });
+
+        let found = find(&data);
+        assert_eq!(found.changes, []);
+        assert!(found.unchanged.contains(&Aspect::Version));
+    }
+
+    #[test]
+    fn a_version_tried_on_the_last_active_day_was_used_before() {
+        let mut data = data(1..=20, |on, row| {
+            if on >= JUMP {
+                row.setup.version = "1.1.0".into();
+            }
+        });
+        let mut first = row(10, 3);
+        first.setup.version = "1.1.0".into();
+        add(&mut data, first);
+
+        assert_eq!(find(&data).changes, [older_version(&["1.0.0"], &["1.1.0"])]);
     }
 
     #[test]
@@ -473,7 +732,8 @@ mod tests {
         let found = find(&data(11..=20, |_, _| ()));
 
         assert_eq!(found.changes, []);
-        assert!(found.unchanged.contains(&Aspect::Version));
+        // There is no day before to compare with.
+        assert!(!found.unchanged.contains(&Aspect::Version));
     }
 
     #[test]
@@ -527,23 +787,65 @@ mod tests {
     }
 
     #[test]
-    fn unknown_effort_and_entry_point_have_a_name() {
-        let data = data(1..=20, |on, row| {
-            if on < JUMP {
-                row.setup.effort = None;
-                row.setup.entry_point = None;
-            }
-        });
+    fn effort_and_entry_point_without_a_value_are_only_unknown() {
+        let find_without = |is_unknown: fn(i8) -> bool| {
+            find(&data(1..=20, |on, row| {
+                if is_unknown(on) {
+                    row.setup.effort = None;
+                    row.setup.entry_point = None;
+                }
+            }))
+        };
 
-        assert_eq!(
-            find(&data).changes,
-            [
-                share(Aspect::Effort, "high", 0.0, 1.0),
-                share(Aspect::Effort, "unknown", 1.0, 0.0),
-                share(Aspect::EntryPoint, "cli", 0.0, 1.0),
-                share(Aspect::EntryPoint, "unknown", 1.0, 0.0),
-            ]
-        );
+        // The second one is logged only from the day of the jump on.
+        for (found, after) in [
+            (find_without(|_| true), 1.0),
+            (find_without(|on| on < JUMP), 0.0),
+        ] {
+            assert_eq!(
+                found.unknown,
+                [
+                    unknown(Aspect::Effort, 1.0, after),
+                    unknown(Aspect::EntryPoint, 1.0, after),
+                ]
+            );
+            assert_eq!(found.changes, []);
+            assert_eq!(
+                found.unchanged,
+                [Aspect::Version, Aspect::Model, Aspect::Projects]
+            );
+        }
+    }
+
+    #[test]
+    fn an_aspect_is_unknown_from_25_percent_on() {
+        let edits: [(Aspect, Edit); 2] = [
+            (Aspect::Effort, |row| row.setup.effort = None),
+            (Aspect::EntryPoint, |row| row.setup.entry_point = None),
+        ];
+        for (aspect, edit) in edits {
+            for (before, after) in [(24, 0), (25, 0), (0, 24), (0, 25)] {
+                let mut data = data([], |_, _| ());
+                for on in 1..=20 {
+                    let calls = if on < JUMP { before } else { after };
+                    let mut without = row(on, calls);
+                    edit(&mut without);
+                    add(&mut data, without);
+                    add(&mut data, row(on, 100 - calls));
+                }
+
+                let found = find(&data);
+                assert_eq!(found.changes, []);
+                if before + after == 25 {
+                    let (before, after) = (before as f64 / 100.0, after as f64 / 100.0);
+                    assert_eq!(found.unknown, [unknown(aspect, before, after)]);
+                    assert!(!found.unchanged.contains(&aspect));
+                } else {
+                    assert_eq!(found.unknown, []);
+                    assert!(found.unchanged.contains(&aspect));
+                }
+            }
+        }
     }
 
     #[test]
@@ -551,7 +853,8 @@ mod tests {
         let found = find(&data(1..=10, |_, _| ()));
 
         assert_eq!(found.changes, []);
-        assert_eq!(found.unchanged, [Aspect::Version]);
+        assert_eq!(found.unchanged, []);
+        assert_eq!(found.unknown, []);
     }
 
     #[test]
@@ -591,7 +894,7 @@ mod tests {
             role: Role::Subagent,
             ..WRITES
         };
-        let sub = changes(&data, subagent, day(JUMP), (day(11), day(15)));
+        let sub = changes(&data, subagent, day(JUMP), WINDOW);
         assert_eq!(
             sub.changes,
             [
@@ -935,17 +1238,7 @@ mod tests {
 
         let found = find(&data);
         assert_eq!(found.changes, []);
-        assert_eq!(
-            found.unchanged,
-            [
-                Aspect::Version,
-                Aspect::Model,
-                Aspect::Effort,
-                Aspect::Plugins,
-                Aspect::EntryPoint,
-                Aspect::Projects,
-            ]
-        );
+        assert_eq!(found.unchanged, Aspect::ALL);
     }
 
     #[test]
@@ -1032,7 +1325,7 @@ mod tests {
     fn a_complete_change_of_model_or_effort_is_inseparable() {
         let edits: [Edit; 2] = [
             |row| row.setup.model = "model-b".into(),
-            |row| row.setup.effort = None,
+            |row| row.setup.effort = Some("low".into()),
         ];
         for edit in edits {
             let data = data(1..=20, |on, row| {
@@ -1042,6 +1335,42 @@ mod tests {
             });
             assert_eq!(find(&data).same_setup, SameSetup::Inseparable);
         }
+    }
+
+    #[test]
+    fn an_unknown_effort_cannot_be_separated_from_the_jump() {
+        let edits: [(Edit, SameSetup); 3] = [
+            (|row| row.setup.effort = None, SameSetup::UnknownEffort),
+            // The models alone already make it impossible.
+            (
+                |row| {
+                    row.setup.effort = None;
+                    row.setup.model = "model-b".into();
+                },
+                SameSetup::Inseparable,
+            ),
+            // Only the effort counts, not the entry point.
+            (
+                |row| {
+                    row.setup.effort = Some("low".into());
+                    row.setup.entry_point = None;
+                },
+                SameSetup::Inseparable,
+            ),
+        ];
+        for (edit, expected) in edits {
+            let data = data(1..=20, |on, row| {
+                if on >= JUMP {
+                    edit(row);
+                }
+            });
+            assert_eq!(find(&data).same_setup, expected);
+        }
+    }
+
+    #[test]
+    fn calls_without_an_effort_are_compared_with_each_other() {
+        assert_size(&data(1..=20, |_, row| row.setup.effort = None), LN_2);
     }
 
     #[test]

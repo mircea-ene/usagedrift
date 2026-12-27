@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{Item, Jump, Report, Warning, Work};
-use crate::context::{Aspect, Change, SameSetup};
+use crate::context::{Aspect, Change, SameSetup, Unknown};
 use crate::detect;
 use crate::model::{Day, Metric, Number, Period, Role};
 use crate::report::verdict::{Reason, Status};
@@ -277,10 +277,20 @@ impl Out {
                 } else {
                     factor(size)
                 };
-                format!("With the same model and effort: {size_text}")
+                let effort_is_unknown = jump.unknown.iter().any(|u| u.aspect == Aspect::Effort);
+                let setup = if effort_is_unknown {
+                    "With the same model and, where known, the same effort"
+                } else {
+                    "With the same model and effort"
+                };
+                format!("{setup}: {size_text}")
             }
             SameSetup::Inseparable => {
                 "The model or effort changed at the same time, so the two cannot be separated."
+                    .to_string()
+            }
+            SameSetup::UnknownEffort => {
+                "The effort level is unknown for many calls, so its effect cannot be separated."
                     .to_string()
             }
             SameSetup::NotEnoughData => {
@@ -292,9 +302,10 @@ impl Out {
 
     fn changes(&mut self, jump: &Jump) {
         self.blank();
-        if jump.changes.is_empty() {
+        if jump.unchanged.len() == Aspect::ALL.len() {
             self.line("  Nothing else in the logs changed around that day.", 2);
-        } else {
+        }
+        if !jump.changes.is_empty() {
             self.line("  Changed around that day:", 2);
             for change in &jump.changes {
                 let (label, what) = change_text(change);
@@ -304,6 +315,10 @@ impl Out {
         if !jump.unchanged.is_empty() {
             let names: Vec<&str> = jump.unchanged.iter().copied().map(aspect_name).collect();
             self.line(&format!("  Did not change: {}", names.join(", ")), 4);
+        }
+        if !jump.unknown.is_empty() {
+            let shares: Vec<String> = jump.unknown.iter().map(unknown_text).collect();
+            self.line(&format!("  Unknown: {}", shares.join(", ")), 4);
         }
     }
 
@@ -707,15 +722,30 @@ fn aspect_name(aspect: Aspect) -> &'static str {
     }
 }
 
+fn unknown_text(unknown: &Unknown) -> String {
+    format!(
+        "{} (no value for {} of calls before, {} after)",
+        aspect_name(unknown.aspect),
+        percent(unknown.before),
+        percent(unknown.after)
+    )
+}
+
 /// The label of a changed line and what follows it.
 fn change_text(change: &Change) -> (&'static str, String) {
     let cleaned = |names: &[String]| list(&names.iter().map(|n| clean(n)).collect::<Vec<_>>());
     match change {
-        Change::Version { from, to } if from.is_empty() => {
+        Change::Version { from, to, .. } if from.is_empty() => {
             ("version", format!("{} is new", cleaned(to)))
         }
-        Change::Version { from, to } => {
-            ("version", format!("{} to {}", cleaned(from), cleaned(to)))
+        Change::Version {
+            from,
+            to,
+            used_before,
+        } => {
+            let mark = if *used_before { " (used before)" } else { "" };
+            let what = format!("{} to {}{mark}", cleaned(from), cleaned(to));
+            ("version", what)
         }
         Change::PluginAdded(name) => ("plugin", format!("{} added", clean(name))),
         Change::PluginRemoved(name) => ("plugin", format!("{} removed", clean(name))),
@@ -1097,17 +1127,94 @@ warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
         assert!(text.contains(
             "  The model or effort changed at the same time, so the two cannot be separated.\n"
         ));
+        let text = jump_text(|j| j.same_setup = SameSetup::UnknownEffort);
+        assert!(text.contains(
+            "  The effort level is unknown for many calls, so its effect cannot be\n  separated.\n"
+        ));
         let text = jump_text(|j| j.same_setup = SameSetup::NotEnoughData);
         assert!(text.contains("  Not enough data to compare the same model and effort.\n"));
     }
 
     #[test]
-    fn no_changes_say_so() {
-        let text = jump_text(|j| j.changes.clear());
+    fn no_changes_say_so_if_every_aspect_was_checked() {
+        let text = jump_text(|j| {
+            j.changes.clear();
+            j.unchanged = Aspect::ALL.into();
+        });
         assert!(text.contains(
-            "\n\n  Nothing else in the logs changed around that day.\n  Did not change: model,"
+            "\n\n  Nothing else in the logs changed around that day.\n  \
+             Did not change: version, model,"
         ));
         assert!(!text.contains("Changed around that day"));
+
+        // The version is in neither list.
+        let text = jump_text(|j| j.changes.clear());
+        assert!(text.contains("1.7 times\n\n  Did not change: model,"));
+        assert!(!text.contains("changed around that day"));
+    }
+
+    fn unknown(aspect: Aspect, before: f64, after: f64) -> Unknown {
+        Unknown {
+            aspect,
+            before,
+            after,
+        }
+    }
+
+    #[test]
+    fn unknown_effort_and_older_version_example() {
+        let text = jump_text(|j| {
+            j.changes = vec![Change::Version {
+                from: vec!["2.1.346".into()],
+                to: vec!["2.1.337".into()],
+                used_before: true,
+            }];
+            j.unchanged = vec![Aspect::Model, Aspect::Plugins, Aspect::Projects];
+            j.unknown = vec![unknown(Aspect::Effort, 0.4, 1.0)];
+        });
+        assert!(
+            text.contains(
+                "
+  With the same model and, where known, the same effort: 1.7 times
+
+  Changed around that day:
+    version   2.1.346 to 2.1.337 (used before)
+  Did not change: model, plugins, projects
+  Unknown: effort (no value for 40% of calls before, 100% after)
+
+"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_entry_point_leaves_the_same_effort_as_it_is() {
+        let text = jump_text(|j| j.unknown = vec![unknown(Aspect::EntryPoint, 0.0, 0.25)]);
+        assert!(text.contains("  With the same model and effort: 1.7 times\n"));
+        assert!(
+            text.contains("  Unknown: entry point (no value for 0% of calls before, 25% after)\n")
+        );
+    }
+
+    #[test]
+    fn several_unknown_aspects_form_one_list() {
+        let text = jump_text(|j| {
+            j.unknown = vec![
+                unknown(Aspect::Effort, 0.4, 1.0),
+                unknown(Aspect::EntryPoint, 1.0, 1.0),
+            ];
+        });
+        assert!(
+            text.contains(
+                "
+  Unknown: effort (no value for 40% of calls before, 100% after), entry point
+    (no value for 100% of calls before, 100% after)
+"
+            ),
+            "{text}"
+        );
+        assert_short_lines(&text);
     }
 
     #[test]
@@ -1123,6 +1230,7 @@ warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
                 Change::Version {
                     from: vec!["1".into(), "2".into()],
                     to: vec!["3".into()],
+                    used_before: false,
                 },
                 share(Aspect::Model, "opus"),
                 share(Aspect::Effort, "high"),
