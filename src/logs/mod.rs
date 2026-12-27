@@ -128,15 +128,19 @@ fn log_files(dirs: &[PathBuf]) -> Result<BTreeSet<PathBuf>, Error> {
 
 fn read_file(path: &Path, source: &Source) -> Result<Found, Error> {
     let fail = |source| io_error(path, source);
+    match if_exists(File::open(path)).map_err(fail)? {
+        Some(file) => read_lines(BufReader::new(file), path, source).map_err(fail),
+        None => Ok(Found::default()),
+    }
+}
+
+fn read_lines(mut reader: impl BufRead, path: &Path, source: &Source) -> io::Result<Found> {
     let mut found = Found::default();
-    let Some(file) = if_exists(File::open(path)).map_err(fail)? else {
-        return Ok(found);
-    };
     let day_of = |time| source.time_zone.to_datetime(time).date();
     let mut last_day = source.today;
-    let mut reader = BufReader::new(file);
     let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line).map_err(fail)? > 0 {
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        let is_finished = line.ends_with(b"\n");
         match entry::parse(&line) {
             Entry::Response(response) => {
                 last_day = day_of(response.time);
@@ -157,8 +161,8 @@ fn read_file(path: &Path, source: &Source) -> Result<Found, Error> {
                     .map(|name| (session.clone(), last_day, name));
                 found.plugins.extend(plugins);
             }
-            // The session is still writing its last line.
-            Entry::Bad(bad) if bad.field == "line" && !line.ends_with(b"\n") => {}
+            // The session is still writing this line.
+            Entry::Bad(bad) if bad.field == "line" && !is_finished => {}
             Entry::Bad(bad) => found.bad.push(Bad {
                 message_id: bad.message_id,
                 id: bad.id.unwrap_or_else(|| named_by(path)),
@@ -168,17 +172,33 @@ fn read_file(path: &Path, source: &Source) -> Result<Found, Error> {
             }),
             Entry::Other => {}
         }
+        // The file can grow meanwhile, and then the rest of the line would
+        // look like a line of its own.
+        if !is_finished {
+            break;
+        }
         line.clear();
     }
     Ok(found)
 }
 
-/// Log files are named after their session.
+/// The conversation of a log file: `<session>.jsonl`, or
+/// `<session>/subagents/agent-<agent>.jsonl` for a subagent.
 fn named_by(path: &Path) -> ConversationId {
-    let stem = path.file_stem().unwrap_or_default();
-    ConversationId {
-        session: stem.to_string_lossy().into_owned(),
-        agent: None,
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let session = path
+        .parent()
+        .filter(|folder| folder.ends_with("subagents"))
+        .and_then(|folder| folder.parent()?.file_name());
+    match (session, stem.strip_prefix("agent-")) {
+        (Some(session), Some(agent)) => ConversationId {
+            session: session.to_string_lossy().into_owned(),
+            agent: Some(agent.into()),
+        },
+        _ => ConversationId {
+            session: stem.into_owned(),
+            agent: None,
+        },
     }
 }
 
@@ -208,14 +228,25 @@ fn merge(
     let mut lines: Vec<&Response> = found.responses.iter().collect();
     lines.sort_unstable();
     let mut shared_ids = 0;
-    let mut responses: Vec<&Response> = Vec::new();
+    let mut responses: Vec<Response> = Vec::new();
     for lines in lines.chunk_by(|a, b| a.message_id == b.message_id) {
         if lines[0].id.session != lines[lines.len() - 1].id.session {
             shared_ids += 1;
         }
-        responses.extend(lines.iter().min_by_key(|line| {
+        let largest = lines.iter().min_by_key(|line| {
             let session = &line.id.session;
-            (rank(session), session, Reverse(line.output), line.time)
+            (rank(session), session, Reverse(line.output))
+        });
+        // The largest line is often the last one, but a prompt can already
+        // wait for the next response while this one is written.
+        responses.extend(largest.map(|&largest| {
+            Response {
+                time: lines
+                    .iter()
+                    .filter(|line| line.id.session == largest.id.session)
+                    .fold(largest.time, |time, line| time.min(line.time)),
+                ..largest.clone()
+            }
         }));
     }
 
@@ -251,7 +282,9 @@ fn merge(
     }
 
     let mut conversations = BTreeMap::new();
-    responses.sort_unstable_by_key(|response| (&response.id, response.time, &response.message_id));
+    responses.sort_unstable_by(|a, b| {
+        (&a.id, a.time, &a.message_id).cmp(&(&b.id, b.time, &b.message_id))
+    });
     for responses in responses.chunk_by(|a, b| a.id == b.id) {
         let id = &responses[0].id;
         let prompts = match id.role() {
@@ -298,7 +331,7 @@ fn conversation<'a>(
 
 /// Adds up the responses of one conversation, which are sorted by time.
 fn totals(
-    responses: &[&Response],
+    responses: &[Response],
     prompts: &[Timestamp],
     time_zone: &TimeZone,
 ) -> BTreeMap<Key, Counts> {
@@ -572,6 +605,26 @@ mod tests {
     }
 
     #[test]
+    fn response_happens_at_the_time_of_its_first_line() {
+        let dir = tempdir().unwrap();
+        let entries = [
+            with_output(response("m1", "2026-03-04T23:59:00Z"), 1),
+            prompt("queued", "2026-03-04T23:59:30Z"),
+            with_output(response("m1", "2026-03-05T00:00:30Z"), 50),
+            response("m2", "2026-03-06T10:00:00Z"),
+        ];
+        write(&dir, "s1.jsonl", lines(&entries));
+        let scan = scan_dir(&dir);
+        let rows: Vec<(Day, u64, u64)> = find(&scan, "s1", None)
+            .totals
+            .iter()
+            .map(|(key, counts)| (key.day, counts.prompts, counts.output))
+            .collect();
+        let expected = [(day("2026-03-04"), 0, 50), (day("2026-03-06"), 1, 10)];
+        assert_eq!(rows, expected);
+    }
+
+    #[test]
     fn subagent_has_one_prompt_with_its_first_response() {
         let dir = tempdir().unwrap();
         let agent = |id, time| with(response(id, time), "agentId", "a1");
@@ -649,6 +702,53 @@ mod tests {
         assert_eq!(unreadable(&scan).len(), 1);
     }
 
+    /// Reports the end of the file after each part, like a file that grows.
+    struct Growing(Vec<&'static [u8]>);
+
+    impl io::Read for Growing {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            unreachable!("lines are read from the buffer")
+        }
+    }
+
+    impl BufRead for Growing {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if self.0.len() > 1 && self.0[0].is_empty() {
+                self.0.remove(0);
+                return Ok(&[]);
+            }
+            Ok(self.0[0])
+        }
+
+        fn consume(&mut self, amount: usize) {
+            self.0[0] = &self.0[0][amount..];
+        }
+    }
+
+    #[test]
+    fn reading_stops_at_an_unfinished_line_even_if_the_file_grows() {
+        let content = lines(&[
+            response("m1", "2026-03-04T10:00:00Z"),
+            response("m2", "2026-03-04T11:00:00Z"),
+        ]);
+        let content: &'static [u8] = content.leak().as_bytes();
+        let source = Source {
+            dirs: &[],
+            installed_plugins: None,
+            time_zone: &TimeZone::UTC,
+            today: TODAY,
+        };
+        let second = content.len() / 2;
+        // Inside the second line, and just before its line break.
+        for (written, expected) in [(second + 20, 1), (content.len() - 1, 2)] {
+            let (start, rest) = content.split_at(written);
+            let reader = Growing(vec![start, rest]);
+            let found = read_lines(reader, Path::new("s1.jsonl"), &source).unwrap();
+            assert_eq!(found.responses.len(), expected);
+            assert_eq!(found.bad, []);
+        }
+    }
+
     #[test]
     fn strange_lines_do_not_stop_the_file() {
         let dir = tempdir().unwrap();
@@ -722,6 +822,18 @@ mod tests {
         let scan = scan_dir(&dir);
         let conversation = find(&scan, "file-name", None);
         assert_eq!(conversation.unreadable[0].field, "sessionId");
+    }
+
+    #[test]
+    fn broken_line_of_a_subagent_file_belongs_to_the_subagent() {
+        let dir = tempdir().unwrap();
+        let cut = "{\"type\":\"assistant\",\n";
+        write(&dir, "demo/s1/subagents/agent-a1.jsonl", cut);
+        write(&dir, "demo/agent-s2.jsonl", cut);
+        let scan = scan_dir(&dir);
+        assert_eq!(scan.conversations.len(), 2);
+        assert_eq!(find(&scan, "s1", Some("a1")).unreadable.len(), 1);
+        assert_eq!(find(&scan, "agent-s2", None).unreadable.len(), 1);
     }
 
     #[test]
