@@ -81,7 +81,7 @@ pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) 
 
     let series = series::build(&data.rows);
     let findings = detect::analyze(&series.input, settings);
-    let items: Vec<Item> = Number::ALL
+    let items = Number::ALL
         .into_iter()
         .zip(findings)
         .map(|(number, finding)| {
@@ -105,6 +105,24 @@ pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) 
         })
         .collect();
 
+    let responses = || data.rows.iter().filter(|row| row.counts.calls > 0);
+    let sessions: BTreeSet<&str> = responses().map(|row| row.id.session.as_str()).collect();
+    let active: BTreeSet<Day> = responses().map(|row| row.day).collect();
+    Report {
+        period,
+        active_days: active.len(),
+        sessions: sessions.len() as u64,
+        calls,
+        work: Some(work(&data.rows, &active, period.until)),
+        items,
+        warnings: warnings(data, shared_ids),
+    }
+}
+
+/// What the user should know about the logs of a period.
+pub fn warnings(data: &Data, shared_ids: u64) -> Vec<Warning> {
+    let calls: u64 = data.rows.iter().map(|row| row.counts.calls).sum();
+    let unreadable: u64 = data.unreadable.iter().map(|entry| entry.count).sum();
     let mut warnings = Vec::new();
     if unreadable > 0 {
         warnings.push(Warning::Unreadable {
@@ -116,19 +134,7 @@ pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) 
     if shared_ids > 0 {
         warnings.push(Warning::SharedIds(shared_ids));
     }
-
-    let responses = || data.rows.iter().filter(|row| row.counts.calls > 0);
-    let sessions: BTreeSet<&str> = responses().map(|row| row.id.session.as_str()).collect();
-    let active: BTreeSet<Day> = responses().map(|row| row.day).collect();
-    Report {
-        period,
-        active_days: active.len(),
-        sessions: sessions.len() as u64,
-        calls,
-        work: Some(work(&data.rows, &active, period.until)),
-        items,
-        warnings,
-    }
+    warnings
 }
 
 fn jump(data: &Data, number: Number, series: &Series, candidate: Candidate) -> Jump {

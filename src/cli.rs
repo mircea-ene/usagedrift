@@ -22,7 +22,7 @@ use crate::versions;
 ///
 /// Without a command, it saves new numbers and prints the report.
 #[derive(Parser)]
-#[command(args_conflicts_with_subcommands = true)]
+#[command(version, args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -89,28 +89,30 @@ fn day(text: &str) -> Result<Day, &'static str> {
 }
 
 fn show(options: Shown, now: &ZonedDateTime, by_version: bool) -> Result<(), Error> {
-    let period = period(&options, now.date());
+    let period = period(&options, now.date(), by_version);
     let (store, shared_ids) = save(options.files, now)?;
     let data = store.load(period)?;
-    let mut settings = Settings::default();
-    if by_version {
-        // Only the warnings of the report are used, so nothing is tested.
-        settings.shuffles = 0;
-    }
-    let report = report::build(&data, period, shared_ids, &settings);
-    let output = match (by_version, options.json) {
-        (false, false) => text::report(&report),
-        (false, true) => json::report(&report),
-        (true, false) => text::versions(period, &versions::table(&data)),
-        (true, true) => json::versions(period, &versions::table(&data)),
+    let warnings = report::warnings(&data, shared_ids);
+    let output = if by_version {
+        let rows = versions::table(&data);
+        match options.json {
+            false => text::versions(period, &rows, &warnings),
+            true => json::versions(period, &rows),
+        }
+    } else {
+        let report = report::build(&data, period, shared_ids, &Settings::default());
+        match options.json {
+            false => text::report(&report),
+            true => json::report(&report),
+        }
     };
     print(&output)?;
-    print_error(&text::warnings(&report.warnings));
+    print_error(&text::warnings(&warnings));
     Ok(())
 }
 
 /// Ends the program if the first day is after the last one.
-fn period(options: &Shown, today: Day) -> Period {
+fn period(options: &Shown, today: Day, by_version: bool) -> Period {
     let until = options.until.unwrap_or(today);
     let since = options
         .since
@@ -121,9 +123,16 @@ fn period(options: &Shown, today: Day) -> Period {
             None => format!("today, {until}"),
         };
         let message = format!("--since {since} is after {end}");
-        Cli::command()
-            .error(ErrorKind::ValueValidation, message)
-            .exit();
+        let mut cli = Cli::command();
+        // Gives the command its full name for the usage line.
+        cli.build();
+        let command = if by_version {
+            cli.find_subcommand_mut("versions")
+                .expect("versions is a command")
+        } else {
+            &mut cli
+        };
+        command.error(ErrorKind::ValueValidation, message).exit();
     }
     Period { since, until }
 }
@@ -181,14 +190,16 @@ fn data_folder() -> Result<PathBuf, Error> {
             .map(PathBuf::from)
             .filter(|folder| folder.is_absolute())
     };
-    if cfg!(windows) {
-        folder("LOCALAPPDATA").ok_or(Error::NoHome)
+    let (known, below_home) = if cfg!(windows) {
+        (folder("LOCALAPPDATA"), ["AppData", "Local"])
     } else if cfg!(target_os = "macos") {
-        Ok(home_folder()?.join("Library").join("Application Support"))
-    } else if let Some(folder) = folder("XDG_DATA_HOME") {
-        Ok(folder)
+        (None, ["Library", "Application Support"])
     } else {
-        Ok(home_folder()?.join(".local").join("share"))
+        (folder("XDG_DATA_HOME"), [".local", "share"])
+    };
+    match known {
+        Some(folder) => Ok(folder),
+        None => Ok(home_folder()?.join(PathBuf::from_iter(below_home))),
     }
 }
 

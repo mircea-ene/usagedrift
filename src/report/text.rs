@@ -15,16 +15,7 @@ const SHOWN_UNCONFIRMED: usize = 3;
 
 pub fn report(r: &Report) -> String {
     if r.calls == 0 {
-        let unreadable = r
-            .warnings
-            .iter()
-            .any(|w| matches!(w, Warning::Unreadable { .. }));
-        let what = if unreadable {
-            "readable responses"
-        } else {
-            "responses"
-        };
-        return no_responses(what, r.period);
+        return no_responses(r.period, &r.warnings);
     }
     let Period { since, until } = r.period;
     let mut out = Out {
@@ -55,9 +46,9 @@ pub fn report(r: &Report) -> String {
     out.text
 }
 
-pub fn versions(period: Period, rows: &[VersionRow]) -> String {
+pub fn versions(period: Period, rows: &[VersionRow], warnings: &[Warning]) -> String {
     if rows.is_empty() {
-        return no_responses("responses", period);
+        return no_responses(period, warnings);
     }
     let mut text = String::new();
     for (role, heading) in [(Role::Main, "Main session"), (Role::Subagent, "Subagents")] {
@@ -524,7 +515,15 @@ fn table(rows: &[&VersionRow]) -> String {
         .collect()
 }
 
-fn no_responses(what: &str, period: Period) -> String {
+fn no_responses(period: Period, warnings: &[Warning]) -> String {
+    let unreadable = warnings
+        .iter()
+        .any(|w| matches!(w, Warning::Unreadable { .. }));
+    let what = if unreadable {
+        "readable responses"
+    } else {
+        "responses"
+    };
     let out = Out {
         text: String::new(),
         until: period.until,
@@ -998,7 +997,7 @@ NO RISE OF 2 TIMES OR MORE in any number from 8 October to 17 December
         ];
 
         assert_eq!(
-            versions(period(), &rows),
+            versions(period(), &rows, &[]),
             "\
 Main session, per call
 version  sessions  calls  cache reads  cache writes  output  1 h writes
@@ -1014,7 +1013,7 @@ These are plain averages, not a test.
 "
         );
         assert_eq!(
-            versions(period(), &[]),
+            versions(period(), &[], &[]),
             "No responses found between 29 September and 27 December 2026.\n"
         );
     }

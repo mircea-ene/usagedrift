@@ -10,6 +10,7 @@ use assert_cmd::Command;
 use assert_cmd::cargo::cargo_bin;
 use jiff::ToSpan;
 use jiff::civil::{Date, date};
+use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
@@ -254,16 +255,40 @@ fn both_ends_of_the_period_are_included() {
     assert_eq!(calls("--since=2026-12-10", "--until=2026-12-19"), 6);
 }
 
+/// Its days start 14 hours before those in UTC.
+const FAR_EAST: &str = "Pacific/Kiritimati";
+
+#[test]
+fn days_follow_the_time_zone_of_the_system() {
+    let home = Home::with_history();
+
+    // The responses are from 12:00 UTC on 10 December.
+    for (day, calls) in [("2026-12-10", 0), ("2026-12-11", 6)] {
+        let mut command = home.command(&["--json", "--since", day, "--until", day]);
+        let (report, _) = outputs(command.env("TZ", FAR_EAST), 0);
+        let report: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["calls"], calls, "{day}");
+    }
+}
+
 #[test]
 fn period_ends_today_by_default() {
     let home = Home::new();
-    let today = || jiff::Timestamp::now().to_string()[..10].to_string();
+    for name in ["UTC", FAR_EAST] {
+        let time_zone = TimeZone::get(name).unwrap();
+        let today = || {
+            let now = time_zone.to_datetime(jiff::Timestamp::now());
+            now.date().to_string()
+        };
 
-    let before = today();
-    let until = home.json(&["--json"])["period"]["until"].clone();
+        let before = today();
+        let (report, _) = outputs(home.command(&["--json"]).env("TZ", name), 0);
+        let report: Value = serde_json::from_str(&report).unwrap();
+        let until = &report["period"]["until"];
 
-    // Midnight can pass meanwhile.
-    assert!(until == before || until == today(), "{until}");
+        // Midnight can pass meanwhile.
+        assert!(*until == before || *until == today(), "{name}: {until}");
+    }
 }
 
 #[test]
@@ -277,6 +302,25 @@ fn several_log_folders_are_read() {
     let report = home.json(&[UNTIL, "--json", "--logs", "more"]);
 
     assert_eq!(report["calls"], 18);
+}
+
+#[test]
+fn log_folders_that_overlap_count_once() {
+    let home = Home::with_history();
+    // The second one contains the folder `logs`.
+    for again in ["logs", "."] {
+        let report = home.json(&[UNTIL, "--json", "--logs", again]);
+        assert_eq!(report["calls"], 12, "{again}");
+        assert_eq!(report["warnings"], json!([]), "{again}");
+    }
+}
+
+#[test]
+fn version_is_printed() {
+    let home = Home::new();
+    let expected = concat!("usagedrift ", env!("CARGO_PKG_VERSION"), "\n");
+    let printed = outputs(&mut home.bare(&["--version"]), 0);
+    assert_eq!(printed, (expected.into(), String::new()));
 }
 
 #[test]
@@ -338,6 +382,17 @@ fn since_after_until_names_both_days() {
     let message = home.error(&["--since=2026-12-20", "--until=2026-12-19"], 2);
     assert!(
         message.starts_with("error: --since 2026-12-20 is after --until 2026-12-19\n"),
+        "{message}"
+    );
+    assert!(
+        message.contains("\nUsage: usagedrift [OPTIONS]\n"),
+        "{message}"
+    );
+
+    let args = ["versions", "--since=2026-12-20", "--until=2026-12-19"];
+    let message = home.error(&args, 2);
+    assert!(
+        message.contains("\nUsage: usagedrift versions [OPTIONS]\n"),
         "{message}"
     );
 
@@ -411,6 +466,25 @@ fn period_without_data_is_no_error() {
         home.json(&["versions", since, until, "--json"])["versions"],
         json!([])
     );
+}
+
+#[test]
+fn only_unreadable_responses_are_not_called_none() {
+    let home = Home::new();
+    let bad = Session::new("bad", date(2026, 12, 21), "2.1.350");
+    home.write_logs("bad.jsonl", &bad.unreadable_lines());
+
+    for args in [&[UNTIL][..], &["versions", UNTIL]] {
+        let (text, warnings) = home.run(args);
+        assert_eq!(
+            text,
+            "No readable responses found between 29 September and 27 December 2026.\n"
+        );
+        assert!(
+            warnings.starts_with("warning: 6 of 6 responses could not be read"),
+            "{warnings}"
+        );
+    }
 }
 
 #[test]
@@ -509,20 +583,25 @@ fn default_store_is_in_the_data_folder_of_the_system() {
     assert_default_store(&home, &mut home.bare(&["sync"]), expected);
 }
 
+/// macOS has no variable for this folder.
 #[test]
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 fn default_store_without_a_usable_data_folder_is_below_the_home_folder() {
-    let expected = "home/.local/share/usagedrift/usage.db";
+    let (variable, expected) = if cfg!(windows) {
+        ("LOCALAPPDATA", "home/AppData/Local/usagedrift/usage.db")
+    } else {
+        ("XDG_DATA_HOME", "home/.local/share/usagedrift/usage.db")
+    };
 
     let home = Home::with_history();
     let mut command = home.bare(&["sync"]);
-    command.env_remove("XDG_DATA_HOME");
+    command.env_remove(variable);
     assert_default_store(&home, &mut command, expected);
 
-    // The specification of these folders says to ignore relative paths.
+    // The specification of the folders on Linux says to ignore relative paths.
     let home = Home::with_history();
     let mut command = home.bare(&["sync"]);
-    command.env("XDG_DATA_HOME", "relative");
+    command.env(variable, "relative");
     assert_default_store(&home, &mut command, expected);
 }
 
@@ -605,13 +684,18 @@ version  sessions  calls  cache reads  cache writes  output  1 h writes
 These are plain averages, not a test.
 "
     );
-    let earlier = (156.0 * 8_300.0 + 173.0 * 7_400.0) / (156.0 + 173.0);
-    let rise: f64 = 13_700.0 / earlier;
+    let versions = home.json(&["versions", UNTIL, "--json"]);
+    let figure = |row: usize, name: &str| versions["versions"][row][name].as_f64().unwrap();
+    let writes = |row| figure(row, "calls") * figure(row, "cache_writes_per_call");
+    let earlier = (writes(0) + writes(1)) / (figure(0, "calls") + figure(1, "calls"));
+    let rise = figure(2, "cache_writes_per_call") / earlier;
     assert!((rise - 1.8).abs() < 0.1, "{rise}");
 
     let (report, _) = home.run(&[UNTIL]);
     let jump = "NOT CONFIRMED  Cache writes per call, main session: 1.8 times higher\n";
     let (_, jump) = report.split_once(jump).expect(&report);
+    let averages = "  7,830 before, 13,700 after, over all projects\n";
+    assert!(jump.contains(averages), "{report}");
     assert!(jump.contains("9 active days, 60 needed."), "{report}");
     assert!(jump.contains("version   2.1.337 to 2.1.346\n"), "{report}");
     assert!(!report.contains("\nCONFIRMED"), "{report}");
