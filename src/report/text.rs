@@ -313,22 +313,22 @@ impl Out {
         }
     }
 
-    /// The numbers for which a large change is ruled out, by the day they are judged until.
+    /// The numbers for which a large change is ruled out, by the days they are judged between.
     fn judged(&mut self, items: &[Item]) {
-        let flat: Vec<(Number, Day)> = items
+        let flat: Vec<(Number, (Day, Day))> = items
             .iter()
             .filter(|item| item.status == Status::NoLargeChange)
-            .filter_map(|item| Some((item.number, item.judged_until?)))
+            .filter_map(|item| Some((item.number, item.judged?)))
             .collect();
 
-        if let Some(&(_, until)) = flat.first()
+        if let Some(&(_, judged)) = flat.first()
             && flat.len() == Number::ALL.len()
-            && flat.iter().all(|&(_, day)| day == until)
+            && flat.iter().all(|&(_, days)| days == judged)
         {
             self.blank();
-            let until = self.day(until);
+            let between = self.between(judged);
             self.line(
-                &format!("NO RISE OF 2 TIMES OR MORE in any number until {until}"),
+                &format!("NO RISE OF 2 TIMES OR MORE in any number {between}"),
                 2,
             );
             return;
@@ -341,18 +341,18 @@ impl Out {
             let of_kind = flat
                 .iter()
                 .filter(|(number, _)| (number.metric == Metric::HourShare) == is_share);
-            let mut days: Vec<Day> = of_kind.clone().map(|&(_, day)| day).collect();
-            days.sort();
-            days.dedup();
-            for day in days {
+            let mut spans: Vec<(Day, Day)> = of_kind.clone().map(|&(_, days)| days).collect();
+            spans.sort();
+            spans.dedup();
+            for span in spans {
                 let numbers: Vec<Number> = of_kind
                     .clone()
-                    .filter(|&&(_, d)| d == day)
+                    .filter(|&&(_, days)| days == span)
                     .map(|&(number, _)| number)
                     .collect();
                 self.blank();
-                let until = self.day(day);
-                self.line(&format!("{heading} until {until}"), 2);
+                let between = self.between(span);
+                self.line(&format!("{heading} {between}"), 2);
                 // Both roles have the same single share, so they fit on one line.
                 if is_share && numbers.len() == 2 {
                     let share = metric_name(Metric::HourShare);
@@ -362,6 +362,10 @@ impl Out {
                 }
             }
         }
+    }
+
+    fn between(&self, (first, last): (Day, Day)) -> String {
+        format!("from {} to {}", self.day(first), self.day(last))
     }
 
     fn not_enough_data(&mut self, items: &[Item]) {
@@ -541,7 +545,7 @@ fn full_date(day: Day) -> String {
     day.strftime("%-d %B %Y").to_string()
 }
 
-fn is_confirmed_rise(item: &Item) -> bool {
+pub(super) fn is_confirmed_rise(item: &Item) -> bool {
     item.status == Status::Confirmed && is_rise(item)
 }
 
@@ -813,7 +817,8 @@ mod tests {
             status,
             reasons: vec![],
             active_days: 64,
-            judged_until: (status == Status::NoLargeChange).then(|| date(2026, 12, 17)),
+            judged: (status == Status::NoLargeChange)
+                .then(|| (date(2026, 10, 8), date(2026, 12, 17))),
             jump: None,
         }
     }
@@ -910,11 +915,11 @@ CONFIRMED  Cache writes per call, main session: 1.8 times higher
 
   This shows what changed at the same time, not what caused it.
 
-NO RISE OF 2 TIMES OR MORE until 17 December
+NO RISE OF 2 TIMES OR MORE from 8 October to 17 December
   Main session: cache reads per call, output per call, calls per prompt
   Subagents: cache writes per call, cache reads per call, output per call
 
-NO CHANGE OF 25 POINTS OR MORE until 17 December
+NO CHANGE OF 25 POINTS OR MORE from 8 October to 17 December
   Main session, subagents: share of cache writes that last 1 hour
 
 NOT ENOUGH DATA
@@ -961,7 +966,7 @@ NOT CONFIRMED  Cache writes per call, main session: 1.8 times higher
 usagedrift: 29 September to 27 December 2026
 64 active days, 212 sessions, 9,412 calls
 
-NO RISE OF 2 TIMES OR MORE in any number until 17 December
+NO RISE OF 2 TIMES OR MORE in any number from 8 October to 17 December
 
   If your limit still runs out faster, there are two explanations left:
     more work      31 prompts per active day before 14 December, 58 since
@@ -1241,19 +1246,24 @@ warning: 212 of 9,412 responses could not be read, all from version 2.1.350.
     }
 
     #[test]
-    fn numbers_are_grouped_by_the_day_they_are_judged_until() {
+    fn numbers_are_grouped_by_the_days_they_are_judged_between() {
         let mut items = vec![
             item(Role::Main, Metric::CacheWrites, Status::NoLargeChange),
             item(Role::Main, Metric::CacheReads, Status::NoLargeChange),
         ];
-        items[0].judged_until = Some(date(2026, 12, 20));
+        items.push(item(Role::Main, Metric::Output, Status::NoLargeChange));
+        items[0].judged = Some((date(2026, 10, 8), date(2026, 12, 20)));
+        items[2].judged = Some((date(2025, 12, 30), date(2026, 12, 17)));
         assert_eq!(
             body(items),
             "\
-NO RISE OF 2 TIMES OR MORE until 17 December
+NO RISE OF 2 TIMES OR MORE from 30 December 2025 to 17 December
+  Main session: output per call
+
+NO RISE OF 2 TIMES OR MORE from 8 October to 17 December
   Main session: cache reads per call
 
-NO RISE OF 2 TIMES OR MORE until 20 December
+NO RISE OF 2 TIMES OR MORE from 8 October to 20 December
   Main session: cache writes per call
 "
         );

@@ -1,9 +1,14 @@
 //! Assembles the report.
 
-use crate::context::{Aspect, Change, SameSetup};
-use crate::detect::Settings;
-use crate::model::{Data, Day, Number, Period};
-use verdict::{Reason, Status};
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::ToSpan;
+
+use crate::context::{self, Aspect, Change, SameSetup};
+use crate::detect::{self, Candidate, Settings};
+use crate::model::{Data, Day, Metric, Number, Period, Role, Row, Unreadable};
+use crate::series::{self, Series};
+use verdict::{Reason, Status, verdict};
 
 pub mod json;
 pub mod text;
@@ -30,7 +35,8 @@ pub struct Item {
     pub status: Status,
     pub reasons: Vec<Reason>,
     pub active_days: usize,
-    pub judged_until: Option<Day>,
+    /// The first and last day between which a large change is ruled out.
+    pub judged: Option<(Day, Day)>,
     pub jump: Option<Jump>,
 }
 
@@ -64,6 +70,466 @@ pub struct Report {
     pub warnings: Vec<Warning>,
 }
 
+/// Days up to the end of the period whose work is compared with the days before.
+const RECENT_DAYS: i64 = 14;
+
 pub fn build(data: &Data, period: Period, shared_ids: u64, settings: &Settings) -> Report {
-    todo!()
+    let calls = data.rows.iter().map(|row| row.counts.calls).sum();
+    let unreadable = data.unreadable.iter().map(|entry| entry.count).sum::<u64>();
+    // More than 5% of all responses, readable or not.
+    let too_many_unreadable = 20 * unreadable > calls + unreadable;
+
+    let series = series::build(&data.rows);
+    let findings = detect::analyze(&series.input, settings);
+    let items: Vec<Item> = Number::ALL
+        .into_iter()
+        .zip(findings)
+        .map(|(number, finding)| {
+            let (status, reasons) = verdict(number.metric, &finding, too_many_unreadable);
+            let judged = finding
+                .bounds
+                .filter(|_| status == Status::NoLargeChange)
+                .map(|b| (series.days[b.first_day], series.days[b.last_day]));
+            let jump = finding
+                .candidate
+                .filter(|_| matches!(status, Status::Confirmed | Status::NotConfirmed))
+                .map(|candidate| jump(data, number, &series, candidate));
+            Item {
+                number,
+                status,
+                reasons,
+                active_days: finding.active_days,
+                judged,
+                jump,
+            }
+        })
+        .collect();
+
+    let mut warnings = Vec::new();
+    if unreadable > 0 {
+        warnings.push(Warning::Unreadable {
+            count: unreadable,
+            total: calls + unreadable,
+            details: details(&data.unreadable),
+        });
+    }
+    if shared_ids > 0 {
+        warnings.push(Warning::SharedIds(shared_ids));
+    }
+
+    let responses = || data.rows.iter().filter(|row| row.counts.calls > 0);
+    let sessions: BTreeSet<&str> = responses().map(|row| row.id.session.as_str()).collect();
+    let active: BTreeSet<Day> = responses().map(|row| row.day).collect();
+    let rose = items.iter().any(text::is_confirmed_rise);
+    Report {
+        period,
+        active_days: active.len(),
+        sessions: sessions.len() as u64,
+        calls,
+        work: (!rose).then(|| work(&data.rows, &active, period.until)),
+        items,
+        warnings,
+    }
+}
+
+fn jump(data: &Data, number: Number, series: &Series, candidate: Candidate) -> Jump {
+    let since = series.days[candidate.first_after];
+    let range = (
+        series.days[candidate.range.0],
+        series.days[candidate.range.1],
+    );
+    // The test works with logarithms of factors, but the share is a difference.
+    let plain = |size: f64| match number.metric {
+        Metric::HourShare => size,
+        _ => size.exp(),
+    };
+    let average = |is_after: bool| {
+        let rows: Vec<Row> = data
+            .rows
+            .iter()
+            .filter(|row| (row.day >= since) == is_after)
+            .cloned()
+            .collect();
+        series::average(&rows, number).expect("a jump has values on both sides")
+    };
+    let found = context::changes(data, number, since, range);
+    Jump {
+        since,
+        range,
+        size: plain(candidate.size),
+        strength: candidate.strength,
+        before: average(false),
+        after: average(true),
+        same_setup: match found.same_setup {
+            SameSetup::Size(size) => SameSetup::Size(plain(size)),
+            other => other,
+        },
+        changes: found.changes,
+        unchanged: found.unchanged,
+    }
+}
+
+/// Prompts of the main session per active day.
+fn work(rows: &[Row], active: &BTreeSet<Day>, until: Day) -> Work {
+    let since = until.saturating_sub((RECENT_DAYS - 1).days());
+    let per_day = |is_since: bool| {
+        let days = active
+            .iter()
+            .filter(|&&day| (day >= since) == is_since)
+            .count();
+        let prompts: u64 = rows
+            .iter()
+            .filter(|row| row.id.role() == Role::Main && (row.day >= since) == is_since)
+            .map(|row| row.counts.prompts)
+            .sum();
+        (days > 0).then_some(prompts as f64 / days as f64)
+    };
+    Work {
+        since,
+        before: per_day(false),
+        after: per_day(true),
+    }
+}
+
+/// One entry per version and field, the most frequent first.
+fn details(unreadable: &[Unreadable]) -> Vec<(Option<String>, String, u64)> {
+    let mut counts: BTreeMap<(&Option<String>, &str), u64> = BTreeMap::new();
+    for entry in unreadable {
+        *counts.entry((&entry.version, &entry.field)).or_default() += entry.count;
+    }
+    let mut details: Vec<_> = counts
+        .into_iter()
+        .map(|((version, field), count)| (version.clone(), field.to_string(), count))
+        .collect();
+    // Stable, so that equal counts stay sorted by version and field.
+    details.sort_by_key(|&(.., count)| std::cmp::Reverse(count));
+    details
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::ToSpan;
+    use jiff::civil::date;
+
+    use super::*;
+    use crate::model::{ConversationId, Counts, Metric, Role, Row, Setup, Unreadable};
+
+    const CALLS: u64 = 19;
+
+    fn day(index: usize) -> Day {
+        date(2026, 9, 29)
+            .checked_add((index as i64).days())
+            .unwrap()
+    }
+
+    fn period(days: usize) -> Period {
+        Period {
+            since: day(0),
+            until: day(days - 1),
+        }
+    }
+
+    fn settings(shuffles: usize) -> Settings {
+        Settings { shuffles, seed: 1 }
+    }
+
+    fn row(index: usize, project: i64, session: &str, counts: Counts) -> Row {
+        Row {
+            id: ConversationId {
+                session: session.into(),
+                agent: None,
+            },
+            day: day(index),
+            project,
+            setup: Setup {
+                version: "1.0.0".into(),
+                model: "model-a".into(),
+                effort: None,
+                entry_point: None,
+            },
+            counts,
+        }
+    }
+
+    /// Two projects over 64 days. `values` gives the cache writes per call and
+    /// the percentage of them that lasts 1 hour, before and since day 40.
+    fn history(values: [(u64, u64); 2]) -> Data {
+        let mut rows = Vec::new();
+        for index in 0..64 {
+            for project in [1, 2] {
+                let since = index >= 40;
+                let (writes, percent) = values[usize::from(since)];
+                // Up and down from day to day, so that there are no waves.
+                let noise = 2 * (index as u64 % 2) + index as u64 * 7 % 5;
+                let writes = (writes + 20 * noise) * CALLS;
+                let counts = Counts {
+                    calls: CALLS,
+                    prompts: 5,
+                    writes,
+                    hour_writes: writes * percent / 100,
+                    reads: 100 * CALLS,
+                    output: 10 * CALLS,
+                };
+                let mut row = row(index, project, &format!("s{index}-{project}"), counts);
+                if since {
+                    row.setup.version = "2.0.0".into();
+                }
+                rows.push(row);
+            }
+        }
+        Data {
+            rows,
+            version_first_day: [("1.0.0".into(), day(0)), ("2.0.0".into(), day(40))].into(),
+            ..Data::default()
+        }
+    }
+
+    fn built(data: &Data) -> Report {
+        build(data, period(64), 0, &settings(99))
+    }
+
+    fn item(report: &Report, metric: Metric) -> &Item {
+        let number = Number {
+            role: Role::Main,
+            metric,
+        };
+        report.items.iter().find(|i| i.number == number).unwrap()
+    }
+
+    fn unreadable(index: usize, version: Option<&str>, field: &str, count: u64) -> Unreadable {
+        Unreadable {
+            day: day(index),
+            version: version.map(Into::into),
+            field: field.into(),
+            count,
+        }
+    }
+
+    fn assert_shape(report: &Report) {
+        let numbers: Vec<Number> = report.items.iter().map(|i| i.number).collect();
+        assert_eq!(numbers, Number::ALL);
+        for item in &report.items {
+            let has_jump = matches!(item.status, Status::Confirmed | Status::NotConfirmed);
+            assert_eq!(item.jump.is_some(), has_jump, "{item:?}");
+            let is_judged = item.status == Status::NoLargeChange;
+            assert_eq!(item.judged.is_some(), is_judged, "{item:?}");
+        }
+    }
+
+    #[test]
+    fn a_rise_is_confirmed_with_its_figures_and_the_version_change() {
+        let data = history([(1000, 50), (1800, 50)]);
+        let report = built(&data);
+        assert_shape(&report);
+
+        let item = item(&report, Metric::CacheWrites);
+        assert_eq!(item.status, Status::Confirmed, "{item:?}");
+        assert_eq!(item.reasons, []);
+        assert_eq!(item.active_days, 64);
+        let jump = item.jump.as_ref().unwrap();
+        assert_eq!(jump.since, day(40));
+        assert!(jump.range.0 <= day(40) && day(40) <= jump.range.1);
+        assert!((jump.size - 1.8).abs() < 0.15, "{}", jump.size);
+        let plain = |rows: &[Row]| {
+            let writes: u64 = rows.iter().map(|r| r.counts.writes).sum();
+            writes as f64 / (rows.len() as u64 * CALLS) as f64
+        };
+        assert_eq!(jump.before, plain(&data.rows[..80]));
+        assert_eq!(jump.after, plain(&data.rows[80..]));
+        assert!(jump.changes.contains(&Change::Version {
+            from: vec!["1.0.0".into()],
+            to: vec!["2.0.0".into()],
+        }));
+        assert!(jump.unchanged.contains(&Aspect::Model));
+        let SameSetup::Size(same) = jump.same_setup else {
+            panic!("{:?}", jump.same_setup);
+        };
+        assert!((same - 1.8).abs() < 0.15, "{same}");
+        assert_eq!(report.work, None);
+    }
+
+    #[test]
+    fn the_size_of_the_share_stays_a_difference() {
+        let report = built(&history([(1000, 20), (1000, 80)]));
+        assert_shape(&report);
+
+        let jump = item(&report, Metric::HourShare).jump.as_ref().unwrap();
+        assert!((jump.size - 0.6).abs() < 0.01, "{}", jump.size);
+        let SameSetup::Size(same) = jump.same_setup else {
+            panic!("{:?}", jump.same_setup);
+        };
+        assert!((same - 0.6).abs() < 0.01, "{same}");
+    }
+
+    #[test]
+    fn a_flat_history_is_judged_between_two_days_and_shows_the_work() {
+        let report = built(&history([(1000, 50), (1000, 50)]));
+        assert_shape(&report);
+
+        // With 64 days, the splits used for the bounds start on day 9 and end on day 55.
+        let flat = item(&report, Metric::CacheReads);
+        assert_eq!(flat.status, Status::NoLargeChange);
+        assert_eq!(flat.judged, Some((day(9), day(55))));
+        assert!(text::report(&report).contains("from 8 October to 23 November"));
+        let json = json::report(&report);
+        assert!(json.contains("\"judged_from\": \"2026-10-08\""));
+        assert!(json.contains("\"judged_until\": \"2026-11-23\""));
+
+        assert_eq!(
+            report.work,
+            Some(Work {
+                since: day(50),
+                before: Some(10.0),
+                after: Some(10.0),
+            })
+        );
+    }
+
+    #[test]
+    fn sessions_and_active_days_are_those_with_responses() {
+        let counts = Counts {
+            calls: 2,
+            ..Counts::default()
+        };
+        let mut agent = row(0, 1, "a", counts);
+        agent.id.agent = Some("x".into());
+        let prompt_only = Counts {
+            prompts: 1,
+            ..Counts::default()
+        };
+        let data = Data {
+            rows: vec![
+                row(0, 1, "a", counts),
+                agent,
+                row(1, 1, "b", counts),
+                row(1, 2, "a", counts),
+                row(2, 1, "c", prompt_only),
+            ],
+            ..Data::default()
+        };
+        let report = build(&data, period(3), 0, &settings(0));
+
+        assert_eq!(report.period, period(3));
+        assert_eq!(report.sessions, 2);
+        assert_eq!(report.active_days, 2);
+        assert_eq!(report.calls, 8);
+        assert_eq!(report.warnings, []);
+    }
+
+    #[test]
+    fn work_is_prompts_of_the_main_session_per_active_day() {
+        let counts = |prompts| Counts {
+            calls: 1,
+            prompts,
+            ..Counts::default()
+        };
+        let mut agent = row(20, 1, "a", counts(100));
+        agent.id.agent = Some("x".into());
+        // The last 14 days of 34 start on day 20.
+        let mut data = Data {
+            rows: vec![
+                row(0, 1, "a", counts(4)),
+                row(19, 1, "a", counts(2)),
+                row(20, 1, "a", counts(9)),
+                agent,
+            ],
+            ..Data::default()
+        };
+        let work = |data: &Data| build(data, period(34), 0, &settings(0)).work;
+        assert_eq!(
+            work(&data),
+            Some(Work {
+                since: day(20),
+                before: Some(3.0),
+                after: Some(9.0),
+            })
+        );
+
+        data.rows.drain(..2);
+        assert_eq!(work(&data).unwrap().before, None);
+        data.rows.clear();
+        assert_eq!(work(&data).unwrap().after, None);
+    }
+
+    #[test]
+    fn more_than_5_percent_unreadable_responses_block_every_verdict() {
+        let mut data = history([(1000, 50), (1800, 50)]);
+        let readable = 64 * 2 * CALLS;
+        data.unreadable = vec![unreadable(1, Some("1.0.0"), "model", 128)];
+        let report = built(&data);
+        assert_eq!(item(&report, Metric::CacheWrites).status, Status::Confirmed);
+        assert_eq!(
+            item(&report, Metric::CacheReads).status,
+            Status::NoLargeChange
+        );
+
+        data.unreadable[0].count = 131;
+        let report = built(&data);
+        assert_shape(&report);
+        let writes = item(&report, Metric::CacheWrites);
+        assert_eq!(writes.status, Status::NotConfirmed);
+        assert_eq!(writes.reasons, [Reason::Unreadable]);
+        assert!(
+            report
+                .items
+                .iter()
+                .all(|i| !matches!(i.status, Status::Confirmed | Status::NoLargeChange))
+        );
+        assert_eq!(
+            report.warnings,
+            [Warning::Unreadable {
+                count: 131,
+                total: readable + 131,
+                details: vec![(Some("1.0.0".into()), "model".into(), 131)],
+            }]
+        );
+    }
+
+    #[test]
+    fn warnings_add_up_the_days_and_put_the_most_frequent_first() {
+        let data = Data {
+            unreadable: vec![
+                unreadable(0, Some("1"), "model", 2),
+                unreadable(0, Some("2"), "line", 3),
+                unreadable(1, Some("1"), "model", 2),
+                unreadable(1, None, "line", 1),
+            ],
+            ..Data::default()
+        };
+        let report = build(&data, period(2), 3, &settings(0));
+
+        assert_eq!(
+            report.warnings,
+            [
+                Warning::Unreadable {
+                    count: 8,
+                    total: 8,
+                    details: vec![
+                        (Some("1".into()), "model".into(), 4),
+                        (Some("2".into()), "line".into(), 3),
+                        (None, "line".into(), 1),
+                    ],
+                },
+                Warning::SharedIds(3),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_period_has_ten_numbers_without_enough_data() {
+        let report = build(&Data::default(), period(90), 0, &settings(19));
+
+        assert_shape(&report);
+        assert!(
+            report
+                .items
+                .iter()
+                .all(|i| i.status == Status::NotEnoughData && i.active_days == 0)
+        );
+        assert_eq!(
+            (report.active_days, report.sessions, report.calls),
+            (0, 0, 0)
+        );
+        assert_eq!(report.warnings, []);
+    }
 }

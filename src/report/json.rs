@@ -66,6 +66,7 @@ struct NumberOut<'a> {
     status: &'static str,
     active_days: usize,
     reasons: Vec<&'static str>,
+    judged_from: Option<String>,
     judged_until: Option<String>,
     jump: Option<JumpOut<'a>>,
 }
@@ -176,7 +177,8 @@ fn number_out(item: &Item) -> NumberOut<'_> {
         status: status_name(item.status),
         active_days: item.active_days,
         reasons: item.reasons.iter().copied().map(reason_name).collect(),
-        judged_until: item.judged_until.map(|day| day.to_string()),
+        judged_from: item.judged.map(|(first, _)| first.to_string()),
+        judged_until: item.judged.map(|(_, last)| last.to_string()),
         jump: item.jump.as_ref().map(|jump| jump_out(metric, jump)),
     }
 }
@@ -362,7 +364,7 @@ mod tests {
             status: Status::Confirmed,
             reasons: vec![],
             active_days: 64,
-            judged_until: None,
+            judged: None,
             jump: Some(jump()),
         }
     }
@@ -408,7 +410,7 @@ mod tests {
             "active_days": 64, "sessions": 212, "calls": 9412,
             "numbers": [{
                 "role": "main", "metric": "cache_writes_per_call", "status": "confirmed",
-                "active_days": 64, "reasons": [], "judged_until": null,
+                "active_days": 64, "reasons": [], "judged_from": null, "judged_until": null,
                 "jump": {
                     "since": "2026-12-13", "range": ["2026-12-11", "2026-12-15"],
                     "unit": "times", "size": 1.8, "before": 7400.0, "after": 13300.0,
@@ -488,10 +490,11 @@ mod tests {
     fn no_large_change() {
         let v = parsed_item(|i| {
             i.status = Status::NoLargeChange;
-            i.judged_until = Some(date(2026, 12, 17));
+            i.judged = Some((date(2026, 10, 8), date(2026, 12, 17)));
             i.jump = None;
         });
         assert_eq!(v["status"], "no_large_change");
+        assert_eq!(v["judged_from"], "2026-10-08");
         assert_eq!(v["judged_until"], "2026-12-17");
         assert_eq!(v.get("jump"), Some(&Value::Null));
     }
@@ -505,6 +508,7 @@ mod tests {
         });
         assert_eq!(v["status"], "not_enough_data");
         assert_eq!(v["active_days"], 0);
+        assert_eq!(v.get("judged_from"), Some(&Value::Null));
         assert_eq!(v.get("judged_until"), Some(&Value::Null));
         assert_eq!(v.get("jump"), Some(&Value::Null));
     }
