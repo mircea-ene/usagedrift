@@ -218,14 +218,13 @@ fn plugins(data: &Data, range: (Day, Day)) -> Option<Vec<Change>> {
     let certain = plugin_lists(data, false);
     let possible = plugin_lists(data, true);
     let mut listings = BTreeSet::new();
-    let mut open = false;
+    let mut open = certain
+        .values()
+        .chain(possible.values())
+        .any(|list| can_differ_in(list, range));
     for (project, list) in &possible {
         let with = listing_steps(list);
         let without = certain.get(project).map(listing_steps).unwrap_or_default();
-        open |= with
-            .values()
-            .chain(without.values())
-            .any(|step| step.can_be_in(range));
         for (listing, step) in with {
             let also_without = without.get(&listing).is_some_and(|step| step.is_in(range));
             if step.is_in(range) && also_without {
@@ -261,6 +260,19 @@ fn plugins(data: &Data, range: (Day, Day)) -> Option<Vec<Change>> {
         .values()
         .any(|list| both_sides(list, range).is_some());
     (!open && listed && same_versions).then_some(changes)
+}
+
+/// Any difference counts, also a plugin that is missing for some days.
+fn can_differ_in(list: &History<&str>, range: (Day, Day)) -> bool {
+    list.iter()
+        .zip(list.iter().skip(1))
+        .any(|((&last_before, before), (&first_shown, after))| {
+            let step = Step {
+                last_before,
+                first_shown,
+            };
+            before != after && step.can_be_in(range)
+        })
 }
 
 /// The last entry before the range and the first one on or after its last day.
@@ -832,12 +844,32 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_missing_for_some_days_is_not_removed() {
-        let mut data = same_versions();
-        see(&mut data, 1, "old", 1..=20);
-        see(&mut data, 1, "a", (1..=11).chain(14..=20));
+    fn a_plugin_that_comes_back_is_no_change_but_not_unchanged() {
+        for (missing, unchanged) in [
+            (5..=9, true),
+            (8..=10, false),
+            (8..=12, false),
+            (12..=13, false),
+            (14..=17, false),
+            (17..=18, true),
+            // Missing before, during and after the range.
+            (10..=16, true),
+        ] {
+            let mut data = same_versions();
+            see(&mut data, 1, "old", 1..=20);
+            see(
+                &mut data,
+                1,
+                "a",
+                (1..=20).filter(|on| !missing.contains(on)),
+            );
 
-        assert_plugins_unchanged(&data);
+            if unchanged {
+                assert_plugins_unchanged(&data);
+            } else {
+                assert_plugins_unknown(&data);
+            }
+        }
     }
 
     #[test]
