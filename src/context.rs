@@ -248,18 +248,22 @@ fn plugins(data: &Data, range: (Day, Day)) -> Option<Vec<Change>> {
         return Some(changes);
     }
 
-    let mut installed: History<(&str, Option<&str>)> = BTreeMap::new();
+    let mut installed: History<&str> = BTreeMap::new();
+    let mut versions: History<Option<&str>> = BTreeMap::new();
     for entry in &data.plugin_versions {
         let plugins = installed.entry(entry.day).or_default();
-        plugins.insert((&entry.plugin, entry.version.as_deref()));
+        plugins.insert(&entry.plugin);
+        let versions = versions.entry(entry.day).or_default();
+        versions.insert(entry.version.as_deref());
     }
-    let same_versions = both_sides(&installed, range).is_some_and(|(before, after)| {
-        before == after && after.iter().all(|(_, version)| version.is_some())
-    });
+    // Plugins without skills are only here, not in the lists.
+    open |= can_differ_in(&installed, range);
+    let versions_known = both_sides(&versions, range)
+        .is_some_and(|(before, after)| !before.contains(&None) && !after.contains(&None));
     let listed = certain
         .values()
         .any(|list| both_sides(list, range).is_some());
-    (!open && listed && same_versions).then_some(changes)
+    (!open && listed && versions_known).then_some(changes)
 }
 
 /// Any difference counts, also a plugin that is missing for some days.
@@ -1004,6 +1008,55 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_without_skills_installed_on_one_day_is_unknown() {
+        let mut data = same_versions();
+        see(&mut data, 1, "base", 1..=20);
+        install(
+            &mut data,
+            13,
+            &[("base", Some("1.0")), ("no-skills", Some("1.0"))],
+        );
+
+        assert_plugins_unknown(&data);
+    }
+
+    #[test]
+    fn a_plugin_without_skills_missing_on_one_day_is_unknown() {
+        let base = ("base", Some("1.0"));
+        let mut data = data(1..=20, |_, _| ());
+        see(&mut data, 1, "base", 1..=20);
+        for on in [1, 20] {
+            install(&mut data, on, &[base, ("no-skills", Some("1.0"))]);
+        }
+        install(&mut data, 13, &[base]);
+
+        assert_plugins_unknown(&data);
+    }
+
+    #[test]
+    fn a_plugin_without_skills_installed_after_the_range_can_be_unknown() {
+        // It can have been installed on the last day of the range, if the last
+        // entry before it is from that day.
+        for (last_without, unchanged) in [(15, false), (16, true)] {
+            let base = ("base", Some("1.0"));
+            let mut data = data(1..=20, |_, _| ());
+            see(&mut data, 1, "base", 1..=20);
+            for on in 1..=20 {
+                install(&mut data, on, &[base]);
+                if on > last_without {
+                    install(&mut data, on, &[("no-skills", Some("1.0"))]);
+                }
+            }
+
+            if unchanged {
+                assert_plugins_unchanged(&data);
+            } else {
+                assert_plugins_unknown(&data);
+            }
+        }
+    }
+
+    #[test]
     fn a_newly_installed_plugin_without_skills_is_unknown() {
         let base = ("base", Some("1.0"));
         let mut data = data(1..=20, |_, _| ());
@@ -1061,6 +1114,12 @@ mod tests {
         for on in [1, 20] {
             install(&mut data, on, &[("a", None)]);
         }
+        assert_plugins_unknown(&data);
+
+        // Known before the range only.
+        data.plugin_versions.clear();
+        install(&mut data, 1, &[("a", Some("1.0"))]);
+        install(&mut data, 20, &[("a", None)]);
         assert_plugins_unknown(&data);
     }
 
