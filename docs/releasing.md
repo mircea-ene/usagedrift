@@ -8,25 +8,25 @@ For the owner of the repository. A release starts when a version tag is pushed. 
 
 1. builds the archives for macOS, Linux and Windows and the install scripts,
 2. creates the GitHub release with these files,
-3. pushes the formula to `mircea-ene/homebrew-tap`, publishes the npm package and runs `publish-crate.yml`, which publishes to crates.io.
+3. pushes the formula to `mircea-ene/homebrew-tap` and runs `publish-crate.yml` (crates.io) and `publish-npm.yml` (npm).
 
 The three jobs of step 3 run independently. A version with a suffix, such as `0.2.0-rc.1`, becomes a GitHub prerelease and skips them.
 
 Do not edit `release.yml` by hand. Change `dist-workspace.toml` and run `dist generate`; `dist generate --check` shows whether the two agree. The pinned action commits are in `dist-workspace.toml` too.
 
-## Warning: npm publishing with a token is ending
+## npm
 
-npm [announces](https://docs.npmjs.com/about-access-tokens) that publishing a new version directly with an access token will be removed in January 2027. The npm job does exactly that, so expect it to fail from then on. The GitHub release, Homebrew and crates.io do not depend on it. Until the workflow is changed, [publish the npm package by hand](#publish-the-npm-package-by-hand).
+The npm package is published with npm's [trusted publishing](https://docs.npmjs.com/trusted-publishers), so no npm token is stored anywhere. `publish-npm.yml` succeeds without publishing when `usagedrift` is not on npm yet, or when this version is there already.
 
 ## Set up once
 
-Do these in order. Give each token an expiry date and replace it when it runs out.
+Do these in order. For the first release, do these three. npm comes [after it](#the-first-release). Give each token an expiry date and replace it when it runs out.
 
 ### 1. Homebrew tap
 
 1. Create a public repository `mircea-ene/homebrew-tap` with a README, so that it has a first commit.
 2. Create a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new): your account as resource owner, access to `homebrew-tap` only, repository permission **Contents: Read and write**, nothing else.
-3. Store it as described in [Secrets](#4-secrets) under the name `HOMEBREW_TAP_TOKEN`.
+3. Store it as described in [Secrets](#3-secrets) under the name `HOMEBREW_TAP_TOKEN`.
 
 ### 2. crates.io
 
@@ -35,23 +35,13 @@ Do these in order. Give each token an expiry date and replace it when it runs ou
 3. Store it as `CARGO_REGISTRY_TOKEN`.
 4. After the first release, replace it with a token that has only `publish-update`.
 
-### 3. npm
-
-Skip this once npm has removed direct publishing with tokens.
-
-1. Create an account on [npmjs.com](https://www.npmjs.com) and turn on two-factor authentication.
-2. Create a granular access token: **Read and write (publish and stage)**, **Bypass 2FA** on, organizations **No access**, a short expiry. Before the first release it must cover all packages, because `usagedrift` does not exist yet.
-3. Store it as `NPM_TOKEN`.
-4. After the first release, replace it with a token limited to the package `usagedrift`.
-
-### 4. Secrets
+### 3. Secrets
 
 In the `usagedrift` repository: Settings, Secrets and variables, Actions, New repository secret. Or with the GitHub CLI, which asks for the value:
 
 ```sh
 gh secret set HOMEBREW_TAP_TOKEN --repo mircea-ene/usagedrift
 gh secret set CARGO_REGISTRY_TOKEN --repo mircea-ene/usagedrift
-gh secret set NPM_TOKEN --repo mircea-ene/usagedrift
 ```
 
 ## Release a version
@@ -73,6 +63,43 @@ gh secret set NPM_TOKEN --repo mircea-ene/usagedrift
    git push origin v0.1.0
    ```
 
+## The first release
+
+The order matters for npm only.
+
+1. [Set up](#set-up-once) the tap, crates.io and the two secrets.
+2. [Release the version](#release-a-version). The npm job succeeds with a notice and publishes nothing.
+3. Publish the npm package by hand, as below.
+4. Set up the trusted publisher later, shortly before the second release.
+
+## Publish the first npm version by hand
+
+You need an account on [npmjs.com](https://www.npmjs.com) with two-factor authentication turned on. Publish the file that the release workflow built; npm asks for the second factor.
+
+```sh
+gh release download v0.1.0 --repo mircea-ene/usagedrift --pattern usagedrift-npm-package.tar.gz
+npm login
+npm publish --access public ./usagedrift-npm-package.tar.gz
+```
+
+## Set up the trusted publisher
+
+A new trusted publisher must complete its first successful publish within 2 days, or it expires. So set it up when the next version is ready, at most 2 days before you push its tag. A run that publishes nothing does not count.
+
+On npmjs.com, open the settings of the package `usagedrift`, find **Trusted Publisher** and choose **GitHub Actions**:
+
+| Field | Value |
+|---|---|
+| Organization or user | `mircea-ene` |
+| Repository | `usagedrift` |
+| Workflow filename | `release.yml` (not `publish-npm.yml`) |
+| Environment name | leave empty |
+| Allowed actions | also allow `npm publish`; without it only staged publishing is allowed |
+
+npm does not check these values when you save them. A mistake shows up when the job publishes.
+
+After the first publish from the workflow has worked, you can select **Require two-factor authentication and disallow tokens** under Publishing access. Trusted publishing keeps working.
+
 ## Check the release
 
 1. In the Actions tab, every job of the Release run is green.
@@ -85,16 +112,6 @@ gh secret set NPM_TOKEN --repo mircea-ene/usagedrift
    npm install -g usagedrift
    ```
 
-   The release notes show the commands for the install scripts.
+   The release notes show the commands for the install scripts. For the first release, the npm command works only after you have published by hand.
 
-If a publishing job fails, fix the cause, such as an expired token, and re-run the failed jobs.
-
-## Publish the npm package by hand
-
-Publish the file that the release workflow built. npm asks for the second factor.
-
-```sh
-gh release download v0.1.0 --repo mircea-ene/usagedrift --pattern usagedrift-npm-package.tar.gz
-npm login
-npm publish --access public ./usagedrift-npm-package.tar.gz
-```
+If a publishing job fails, fix the cause, such as an expired token or trusted publisher, and re-run the failed jobs.

@@ -12,6 +12,11 @@ keywords = ["claude-code", "usage", "tokens", "cli", "change-detection"]
 categories = ["command-line-utilities", "development-tools"]
 include = ["/src", "/README.md", "/LICENSE"]
 
+# The tests of the local check run with 'cargo test'. It is not part of the published crate
+[[example]]
+name = "local_check"
+test = true
+
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
 jiff = "1.1"

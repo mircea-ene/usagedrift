@@ -9,9 +9,9 @@ hosting = "github"
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 installers = ["shell", "powershell", "homebrew", "npm"]
 tap = "mircea-ene/homebrew-tap"
-publish-jobs = ["homebrew", "npm", "./publish-crate"]
-# The default for custom jobs also grants write access, which publishing a crate does not need
-github-custom-job-permissions = { "publish-crate" = { contents = "read" } }
+publish-jobs = ["homebrew", "./publish-crate", "./publish-npm"]
+# Instead of the default, which also lets custom jobs write packages. id-token is for npm's trusted publishing
+github-custom-job-permissions = { "publish-crate" = { contents = "read" }, "publish-npm" = { id-token = "write" } }
 # Pull requests are covered by ci.yml; this workflow runs for version tags only
 pr-run-mode = "skip"
 install-updater = false
